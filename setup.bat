@@ -6,11 +6,12 @@ rem ============================================================
 rem  Serein Stats - build and install over Wi-Fi (Windows)
 rem    setup.bat        build + install + launch
 rem    setup.bat pair   force the one-time wireless pairing flow
+rem  Day to day, use run.bat instead: it finds the phone by itself.
 rem ============================================================
 
 set "APP_ID=com.serein.stats"
 set "APP_ACTIVITY=com.serein.stats/.ui.MainActivity"
-set "ADDR_FILE=.wireless-device"
+set "ADDR_FILE=.last-device.txt"
 set "FORCE_PAIR="
 if /i "%~1"=="pair" set "FORCE_PAIR=1"
 
@@ -204,7 +205,7 @@ if errorlevel 1 goto fail
 adb -s %DEV% shell am start -n %APP_ACTIVITY% >nul
 echo.
 echo Done. Serein Stats installed and launched on your phone.
-echo Next time just run:  setup.bat
+echo Next time just run:  run.bat
 exit /b 0
 
 rem ---------- errors ----------
@@ -238,4 +239,4 @@ rem ---------- helper: set DEV to first ready device ----------
 :detect
 set "DEV="
 for /f "skip=1 tokens=1,2" %%a in ('adb devices') do if "%%b"=="device" set "DEV=%%a"
-exit /b 0
+exit /b 0

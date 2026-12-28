@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Serein mark for themed icons. The launcher picks the color; only the opacity here counts, and it adds up where the shapes overlap. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.6" android:pathData="M42,52.4 a18,18 0 0,1 36,0 z"/>
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.5" android:pathData="M50.37,52.4 a12.6,12.6 0 0,1 25.2,0 z"/>
+    <path android:fillColor="#FFFFFF" android:fillAlpha="1" android:pathData="M58.74,52.4 a7.2,7.2 0 0,1 14.4,0 z"/>
+
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.4" android:pathData="M66,55.6 a18,18 0 0,1 -36,0 z"/>
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.4" android:pathData="M57.63,55.6 a12.6,12.6 0 0,1 -25.2,0 z"/>
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.6" android:pathData="M49.26,55.6 a7.2,7.2 0 0,1 -14.4,0 z"/>
+
+</vector>

@@ -7,6 +7,9 @@ build/
 local.properties
 *.local.properties
 keystore.properties
+# Last phone address used by run.bat and setup.bat
+.last-device.txt
+.wireless-device
 
 # ── Android Studio / IntelliJ ─────────────────────────────────
 .idea/
@@ -63,4 +66,4 @@ logs/
 # ── Sensitive / environment ───────────────────────────────────
 .env
 .env.*
-secrets.properties
+secrets.properties

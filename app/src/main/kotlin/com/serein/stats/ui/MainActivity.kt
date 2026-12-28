@@ -1,509 +1,85 @@
 package com.serein.stats.ui
 
-import android.app.AppOpsManager
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
-import android.content.Context
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
-import android.widget.ImageView
-import com.serein.stats.data.AppDatabase
-import com.serein.stats.data.DailyUsage
-import com.serein.stats.worker.DailySnapshotWorker
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
+import com.serein.stats.R
+import com.serein.stats.data.*
+import com.serein.stats.update.Channel
+import com.serein.stats.update.Updater
+import com.serein.stats.worker.BackupWorker
+import com.serein.stats.worker.DailySnapshotWorker
+import com.serein.stats.worker.Timers
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
-import kotlin.math.abs
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
-// ═══════════════════════════════════════════════════════════════
-// COLOR SCHEMES
-// ═══════════════════════════════════════════════════════════════
 
-enum class ColorScheme(val label: String, val accentName: String) {
-    TAN("Dark Tan", "tan"),
-    PAPER("Ink on Paper", "gold"),
-    SLATE("Slate Blue", "blue"),
-    FOREST("Forest", "green"),
+fun fmt(m: Long): String = when {
+    m < 60 -> "${maxOf(m, 0)} m"
+    m % 60 == 0L -> "${m / 60} h"
+    else -> "${m / 60} h ${m % 60} m"
 }
-
-data class SchemeColors(
-    val bg: Color, val surface: Color, val surface2: Color,
-    val border: Color, val border2: Color,
-    val accent: Color, val accentDim: Color, val accentFaint: Color,
-    val text: Color, val text2: Color, val text3: Color,
-    val green: Color, val red: Color,
-    val barNormal: Color, val barAbove: Color,
-)
-
-fun ColorScheme.colors() = when (this) {
-    ColorScheme.TAN -> SchemeColors(
-        bg=Color(0xFF16130F), surface=Color(0xFF1E1A14), surface2=Color(0xFF252018),
-        border=Color(0xFF2E2820), border2=Color(0xFF3A3228),
-        accent=Color(0xFFBE9E72), accentDim=Color(0xFF8A6E4A), accentFaint=Color(0xFF3D3020),
-        text=Color(0xFFEFE6D8), text2=Color(0xFF9C8C78), text3=Color(0xFF5A5040),
-        green=Color(0xFF7FA882), red=Color(0xFFB07868),
-        barNormal=Color(0xFFBE9E72).copy(alpha=0.22f), barAbove=Color(0xFFB07868).copy(alpha=0.55f),
-    )
-    ColorScheme.PAPER -> SchemeColors(
-        bg=Color(0xFFF7F4EE), surface=Color(0xFFEEEAE2), surface2=Color(0xFFE5E0D6),
-        border=Color(0xFFD8D2C6), border2=Color(0xFFC8C0B0),
-        accent=Color(0xFF8B6914), accentDim=Color(0xFF6B5010), accentFaint=Color(0xFFEAE0CC),
-        text=Color(0xFF2A2520), text2=Color(0xFF6B5F50), text3=Color(0xFF9C8C78),
-        green=Color(0xFF3D6B42), red=Color(0xFF8B3A2A),
-        barNormal=Color(0xFF8B6914).copy(alpha=0.22f), barAbove=Color(0xFF8B3A2A).copy(alpha=0.45f),
-    )
-    ColorScheme.SLATE -> SchemeColors(
-        bg=Color(0xFF0F1117), surface=Color(0xFF161B24), surface2=Color(0xFF1E2536),
-        border=Color(0xFF242D3E), border2=Color(0xFF2E3A50),
-        accent=Color(0xFF7E9ECC), accentDim=Color(0xFF4E6E9C), accentFaint=Color(0xFF1A2540),
-        text=Color(0xFFE8ECF4), text2=Color(0xFF8090A8), text3=Color(0xFF485868),
-        green=Color(0xFF6A9E82), red=Color(0xFFB07878),
-        barNormal=Color(0xFF7E9ECC).copy(alpha=0.22f), barAbove=Color(0xFFB07878).copy(alpha=0.55f),
-    )
-    ColorScheme.FOREST -> SchemeColors(
-        bg=Color(0xFF0D1610), surface=Color(0xFF121E14), surface2=Color(0xFF182818),
-        border=Color(0xFF1E2E1E), border2=Color(0xFF263826),
-        accent=Color(0xFF6BAA7A), accentDim=Color(0xFF437A52), accentFaint=Color(0xFF163020),
-        text=Color(0xFFD8EDD8), text2=Color(0xFF7A9E7A), text3=Color(0xFF486048),
-        green=Color(0xFF6BAA7A), red=Color(0xFFB07870),
-        barNormal=Color(0xFF6BAA7A).copy(alpha=0.22f), barAbove=Color(0xFFB07870).copy(alpha=0.55f),
-    )
+/** [millis] on screen, for a single app: a short visit reads better as "< 1 m" than as nothing. */
+fun fmtTime(millis: Long): String = if (millis in 1 until 60_000) "< 1 m" else fmt(millis / 60_000)
+/** [part] of [whole] as a percentage with one decimal. */
+fun fmtShare(part: Long, whole: Long): String {
+    val percent = if (whole > 0) part * 100.0 / whole else 0.0
+    return if (part > 0 && percent < 0.1) "< 0.1%" else String.format(Locale.getDefault(), "%.1f%%", percent)
 }
-
-// ═══════════════════════════════════════════════════════════════
-// SYSTEM FILTER
-// ═══════════════════════════════════════════════════════════════
-
-val SYSTEM_BLACKLIST = setOf(
-    "com.zen.launcher","com.android.launcher","com.sec.android.app.launcher",
-    "com.samsung.android.app.cocktailbarservice","com.android.systemui",
-    "com.samsung.android.systemui","com.google.android.gms","com.google.android.gsf",
-    "com.android.settings","com.samsung.android.settings","android","com.android.phone",
-    "com.samsung.android.incallui","com.android.inputmethod.latin",
-    "com.samsung.android.honeyboard","com.serein.stats","com.android.vending",
-    "com.google.android.packageinstaller","com.android.packageinstaller",
-    "com.samsung.android.aodservice","com.samsung.android.bixby.agent",
-    "com.samsung.android.app.galaxyfinder",
-    "com.samsung.android.app.spage",           // Samsung Free / edge panel
-    "com.samsung.android.app.routines",        // Bixby Routines
-    "com.samsung.android.privateshare",
-    "com.samsung.android.app.smartcapture",
-    "com.samsung.android.app.social",
-    "com.samsung.android.game.gametools",
-    "com.samsung.android.game.gamehome",
-    "com.sec.android.app.sbrowser",            // Samsung Browser — only if you don't use it
-    "com.samsung.android.app.galaxyfinder",
-    "com.samsung.android.app.tips",
-    "com.samsung.android.app.watchmanagerne",
-    "com.samsung.android.mdx",
-    "com.samsung.android.app.dressroom",
-    "com.samsung.android.forest",              // Digital Wellbeing itself
-    "com.samsung.android.digitalwellbeing",
-)
-fun shouldFilter(pkg: String) = pkg in SYSTEM_BLACKLIST
-    || pkg.startsWith("com.android.") || pkg.startsWith("com.samsung.android.server")
-    || pkg.startsWith("android.process.")
-
-// ═══════════════════════════════════════════════════════════════
-// CATEGORIES
-// ═══════════════════════════════════════════════════════════════
-
-val CATEGORIES = linkedMapOf(
-    "Social"       to listOf("com.whatsapp","com.instagram.android","com.twitter.android","com.facebook.katana","com.snapchat.android","com.telegram.messenger","org.telegram.messenger","com.discord","com.linkedin.android"),
-    "Video"        to listOf("com.google.android.youtube","com.netflix.mediaclient","com.amazon.avod.thirdpartyclient","in.startv.hotstar"),
-    "Music"        to listOf("com.spotify.music","com.google.android.music","com.soundcloud.android","com.apple.android.music"),
-    "Reading"      to listOf("com.amazon.kindle","com.google.android.apps.books","com.medium.reader","com.getpocket.queryandroid"),
-    "Productivity" to listOf("com.google.android.gm","com.microsoft.teams","com.slack","com.notion.id","com.todoist","com.google.android.calendar","com.google.android.keep"),
-    "Browser"      to listOf("com.android.chrome","org.mozilla.firefox","com.brave.browser"),
-    "Maps"         to listOf("com.google.android.apps.maps","com.waze"),
-    "Finance"      to listOf("com.phonepe.app","net.one97.paytm"),
-    "Health"       to listOf("com.google.android.apps.fitness","com.samsung.android.shealth","com.headspace.android","com.calm.android"),
-)
-fun getCategory(pkg: String): String { CATEGORIES.forEach { (c,p) -> if (pkg in p) return c }; return "Other" }
-
-// ═══════════════════════════════════════════════════════════════
-// MODELS
-// ═══════════════════════════════════════════════════════════════
-
-data class AppUsage(
-    val packageName: String, val label: String,
-    val todayMinutes: Long, val weekMinutes: Long,
-    val monthMinutes: Long, val lifetimeMinutes: Long,
-    val category: String, val unlockCount: Int,
-    val sessionCount: Int, val avgSessionMinutes: Long,
-    val longestSessionMinutes: Long, val hourlyMinutes: IntArray,
-    val firstSeen: Long,
-    // Short-session count (sessions under 2 minutes)
-    val shortSessionCount: Int,
-)
-data class DaySummary(val label: String, val date: String, val minutes: Long, val startMillis: Long)
-data class DayAppUsage(val label: String, val packageName: String, val minutes: Long)
-
-fun DayAppUsage.asAppUsage(dayStart: Long) = AppUsage(
-    packageName, label, minutes, minutes, minutes, minutes, getCategory(packageName),
-    0, 0, 0, 0, IntArray(24), dayStart, 0
-)
-
-// ═══════════════════════════════════════════════════════════════
-// DATA LAYER
-// ═══════════════════════════════════════════════════════════════
-
-object UsageHelper {
-    fun hasPermission(ctx: Context): Boolean {
-        val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        return ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
-            android.os.Process.myUid(), ctx.packageName) == AppOpsManager.MODE_ALLOWED
-    }
-    fun openPermissionSettings(ctx: Context) {
-        try {
-            ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-        } catch (e: Exception) {
-            // Some OEMs/ROMs don't resolve this screen; fall back to the app's
-            // own settings page rather than crashing on someone's first launch.
-            try {
-                ctx.startActivity(Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:${ctx.packageName}")
-                ))
-            } catch (e2: Exception) { /* nothing more we can do */ }
-        }
-    }
-
-    private fun startOfDay(offset: Int = 0) = Calendar.getInstance().apply {
-        set(Calendar.HOUR_OF_DAY,0); set(Calendar.MINUTE,0)
-        set(Calendar.SECOND,0); set(Calendar.MILLISECOND,0)
-        if (offset != 0) add(Calendar.DAY_OF_YEAR, offset)
-    }.timeInMillis
-
-    /** Midnight on the Monday of the current week, plus/minus `weekOffset` whole weeks. */
-    private fun startOfWeek(weekOffset: Int = 0) = Calendar.getInstance().apply {
-        set(Calendar.HOUR_OF_DAY,0); set(Calendar.MINUTE,0)
-        set(Calendar.SECOND,0); set(Calendar.MILLISECOND,0)
-        val daysSinceMonday = (get(Calendar.DAY_OF_WEEK) + 5) % 7 // Mon=0 ... Sun=6
-        add(Calendar.DAY_OF_YEAR, -daysSinceMonday)
-        if (weekOffset != 0) add(Calendar.DAY_OF_YEAR, weekOffset * 7)
-    }.timeInMillis
-    suspend fun getPhoneUnlockCount(ctx: Context): Int =
-        withContext(Dispatchers.IO) {
-
-            val usm =
-                ctx.getSystemService(Context.USAGE_STATS_SERVICE)
-                        as UsageStatsManager
-
-            val now = System.currentTimeMillis()
-
-            val events = usm.queryEvents(startOfDay(), now)
-
-            val ev = UsageEvents.Event()
-
-            var unlocks = 0
-            var lastUnlock = 0L
-
-            while (events.hasNextEvent()) {
-
-                events.getNextEvent(ev)
-
-                if (ev.eventType == UsageEvents.Event.KEYGUARD_HIDDEN) {
-
-                    // debounce duplicate unlock events
-                    if (ev.timeStamp - lastUnlock > 3000) {
-                        unlocks++
-                        lastUnlock = ev.timeStamp
-                    }
-                }
-            }
-
-            unlocks
-        }
-
-    suspend fun getUnlockCountForDay(ctx: Context, start: Long): Int = withContext(Dispatchers.IO) {
-        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val events = usm.queryEvents(start, minOf(start + 86_400_000L, System.currentTimeMillis()))
-        val event = UsageEvents.Event()
-        var unlocks = 0
-        var lastUnlock = 0L
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.KEYGUARD_HIDDEN && event.timeStamp - lastUnlock > 3_000) {
-                unlocks++
-                lastUnlock = event.timeStamp
-            }
-        }
-        unlocks
-    }
-    suspend fun getApps(ctx: Context): List<AppUsage> = withContext(Dispatchers.IO) {
-        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val pm  = ctx.packageManager
-        val now = System.currentTimeMillis()
-
-        val todayMap = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startOfDay(), now)
-            ?.filter { !shouldFilter(it.packageName) }?.associateBy { it.packageName } ?: emptyMap()
-        val weekMap  = usm.queryUsageStats(UsageStatsManager.INTERVAL_WEEKLY, startOfWeek(), now)
-            ?.filter { !shouldFilter(it.packageName) }?.associateBy { it.packageName } ?: emptyMap()
-        val monthMap = usm.queryUsageStats(UsageStatsManager.INTERVAL_MONTHLY, startOfDay(-29), now)
-            ?.filter { !shouldFilter(it.packageName) }?.associateBy { it.packageName } ?: emptyMap()
-        val lifeMap  = usm.queryUsageStats(UsageStatsManager.INTERVAL_YEARLY, startOfDay(-1460), now)
-            ?.filter { !shouldFilter(it.packageName) }?.associateBy { it.packageName } ?: emptyMap()
-
-        // Android itself prunes UsageStatsManager history (aggressively on some OEMs).
-        // The local daily_usage archive never expires, so it's the real floor for "lifetime" totals.
-        val localLifetimeMap = AppDatabase.get(ctx).dailyUsageDao()
-            .getLifetimeTotals().associate { it.packageName to it.totalMinutes }
-
-        val hourly       = mutableMapOf<String, IntArray>()
-        val unlocks      = mutableMapOf<String, Int>()
-        val sessions     = mutableMapOf<String, MutableList<Long>>()
-        val starts       = mutableMapOf<String, Long>()
-        // Track first/last foreground timestamps per app
-        val firstUnlock  = mutableMapOf<String, Long>()
-        val lastUnlock   = mutableMapOf<String, Long>()
-
-        val events = usm.queryEvents(startOfDay(), now)
-        val ev = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(ev)
-            val pkg = ev.packageName ?: continue
-            if (shouldFilter(pkg)) continue
-            when (ev.eventType) {
-                UsageEvents.Event.MOVE_TO_FOREGROUND -> {
-                    starts[pkg] = ev.timeStamp
-                    val last = lastUnlock[pkg] ?: 0L
-
-                    // only count a new open if enough time passed
-                    if (ev.timeStamp - last > 15_000) {
-                        unlocks[pkg] = (unlocks[pkg] ?: 0) + 1
-                        lastUnlock[pkg] = ev.timeStamp
-                    }
-                    if (!firstUnlock.containsKey(pkg)) firstUnlock[pkg] = ev.timeStamp
-                    lastUnlock[pkg] = ev.timeStamp
-                }
-                UsageEvents.Event.MOVE_TO_BACKGROUND -> {
-                    val s = starts.remove(pkg) ?: continue
-                    val dur = ev.timeStamp - s
-                    if (dur < 2000) continue
-                    sessions.getOrPut(pkg) { mutableListOf() }.add(dur)
-                    val b = hourly.getOrPut(pkg) { IntArray(24) }
-                    var t = s
-                    while (t < ev.timeStamp) {
-                        val h = Calendar.getInstance().also { c -> c.timeInMillis = t }
-                            .get(Calendar.HOUR_OF_DAY)
-                        val next = Calendar.getInstance().also { c ->
-                            c.timeInMillis = t
-                            c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0)
-                            c.add(Calendar.HOUR_OF_DAY, 1)
-                        }.timeInMillis
-                        val end = minOf(next, ev.timeStamp)
-                        b[h] += ((end - t) / 60_000).toInt()
-                        t = end
-                    }
-                }
-            }
-        }
-        todayMap.values.filter { it.totalTimeInForeground > 30_000 }.mapNotNull { stat ->
-            val pkg  = stat.packageName
-            val lbl  = try {
-                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-            } catch (e: Exception) { pkg.substringAfterLast(".").replaceFirstChar { it.uppercase() } }
-            val sess = sessions[pkg] ?: emptyList()
-            // Sessions under 2 minutes (120_000 ms)
-            val shortSessions = sess.count { it < 120_000 }
-
-            AppUsage(
-                packageName          = pkg,
-                label                = lbl,
-                todayMinutes         = stat.totalTimeInForeground / 60_000,
-                weekMinutes          = (weekMap[pkg]?.totalTimeInForeground ?: 0L) / 60_000,
-                monthMinutes         = (monthMap[pkg]?.totalTimeInForeground ?: 0L) / 60_000,
-                lifetimeMinutes      = maxOf((lifeMap[pkg]?.totalTimeInForeground ?: 0L) / 60_000, localLifetimeMap[pkg] ?: 0L),
-                category             = getCategory(pkg),
-                unlockCount          = unlocks[pkg] ?: 0,
-                sessionCount         = sess.size.coerceAtLeast(1),
-                avgSessionMinutes    = if (sess.isNotEmpty()) sess.average().toLong() / 60_000 else 0L,
-                longestSessionMinutes= (sess.maxOrNull() ?: 0L) / 60_000,
-                hourlyMinutes        = hourly[pkg] ?: IntArray(24),
-                firstSeen            = lifeMap[pkg]?.firstTimeStamp ?: stat.firstTimeStamp,
-                shortSessionCount    = shortSessions,
-            )
-        }.filter { it.todayMinutes > 0 }.sortedByDescending { it.todayMinutes }
-    }
-
-    /**
-     * Android can prune its own usage history. Keep a local, on-device snapshot
-     * every time Serein refreshes so year-level analytics remain available.
-     */
-    suspend fun persistTodaySnapshot(ctx: Context, apps: List<AppUsage>) = withContext(Dispatchers.IO) {
-        val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        AppDatabase.get(ctx).dailyUsageDao().upsertAll(apps.map { app ->
-            DailyUsage(
-                date = date,
-                packageName = app.packageName,
-                appLabel = app.label,
-                durationMinutes = app.todayMinutes
-            )
-        })
-    }
-
-    // Today's first + last unlock across all apps
-    suspend fun getTodayUnlockBounds(ctx: Context): Pair<Long?, Long?> = withContext(Dispatchers.IO) {
-        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val now = System.currentTimeMillis()
-        var first: Long? = null
-        var last: Long? = null
-        val events = usm.queryEvents(startOfDay(), now)
-        val ev = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(ev)
-            if (ev.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND && !shouldFilter(ev.packageName ?: "")) {
-                if (first == null) first = ev.timeStamp
-                last = ev.timeStamp
-            }
-        }
-        Pair(first, last)
-    }
-
-    suspend fun getDays(ctx: Context, n: Int = 30): List<DaySummary> = withContext(Dispatchers.IO) {
-        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val now = System.currentTimeMillis()
-        val df  = SimpleDateFormat("EEE", Locale.getDefault())
-        val dtf = SimpleDateFormat("d MMM", Locale.getDefault())
-        val rangeStart = startOfDay(-(n - 1))
-        val totals = mutableMapOf<Long, Long>()
-        // A daily query returns one interval per app/day; grouping it avoids a
-        // separate system call for every single day in the scrollable history.
-        usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, rangeStart, now)
-            ?.filter { !shouldFilter(it.packageName) }
-            ?.forEach { stat ->
-                val day = Calendar.getInstance().apply {
-                    timeInMillis = stat.lastTimeUsed
-                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                totals[day] = (totals[day] ?: 0L) + stat.totalTimeInForeground
-            }
-        val snapshotTotals = AppDatabase.get(ctx).dailyUsageDao()
-            .getFromOnce(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(rangeStart)))
-            .groupBy { it.date }
-            .mapValues { (_, snapshots) -> snapshots.sumOf { it.durationMinutes } }
-        (n - 1 downTo 0).map { i ->
-            val s = startOfDay(-i)
-            val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(s))
-            val total = totals[s]?.takeIf { it > 0 } ?: (snapshotTotals[date] ?: 0L)
-            DaySummary(df.format(Date(s)), dtf.format(Date(s)), total / 60_000, s)
-        }
-    }
-
-    suspend fun getAppsForDay(ctx: Context, start: Long): List<DayAppUsage> = withContext(Dispatchers.IO) {
-        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val pm = ctx.packageManager
-        val end = minOf(start + 86_400_000L, System.currentTimeMillis())
-        val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end)
-            ?.filter { !shouldFilter(it.packageName) }
-        val snapshotApps = if (stats.isNullOrEmpty()) {
-            val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(start))
-            AppDatabase.get(ctx).dailyUsageDao().getFromOnce(date)
-                .filter { it.date == date }
-                .map { snapshot ->
-                    DayAppUsage(snapshot.appLabel, snapshot.packageName, snapshot.durationMinutes)
-                }
-        } else {
-            stats.groupBy { it.packageName }
-            .mapNotNull { (packageName, stats) ->
-                val totalTime = stats.sumOf { it.totalTimeInForeground }
-                if (totalTime < 60_000) return@mapNotNull null
-                val label = try {
-                    pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
-                } catch (_: Exception) { packageName.substringAfterLast(".") }
-                DayAppUsage(label, packageName, totalTime / 60_000)
-            }
-        }
-        snapshotApps.sortedByDescending { it.minutes }
-    }
-
-    suspend fun getAppUsageDays(ctx: Context, packageName: String, count: Int): List<Long> = withContext(Dispatchers.IO) {
-        (count - 1 downTo 0).map { offset ->
-            val start = startOfDay(-offset)
-            val end = minOf(start + 86_400_000L, System.currentTimeMillis())
-            (ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager)
-                .queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end)
-                ?.firstOrNull { it.packageName == packageName }?.totalTimeInForeground?.div(60_000) ?: 0L
-        }
-    }
-}
-
-fun fmt(m: Long): String = when { m <= 0 -> "—"; m < 60 -> "${m}m"; else -> "${m/60}h ${m%60}m" }
-fun fmtDate(ts: Long): String = SimpleDateFormat("d MMM ''yy", Locale.getDefault()).format(Date(ts))
-fun fmtTime(ts: Long): String = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ts))
-
-@Composable
-fun AppIcon(packageName: String, label: String, c: SchemeColors, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val icon = remember(packageName) {
-        runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
-    }
-    if (icon == null) {
-        Box(modifier.clip(RoundedCornerShape(10.dp)).background(c.accentFaint), contentAlignment = Alignment.Center) {
-            Text(label.take(1).uppercase(), color = c.accent, fontSize = 12.sp)
-        }
-    } else {
-        AndroidView(
-            factory = { ImageView(it).apply { setImageDrawable(icon); scaleType = ImageView.ScaleType.CENTER_CROP } },
-            modifier = modifier.clip(RoundedCornerShape(10.dp))
-        )
-    }
-}
+fun fmtDate(ts: Long): String = SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(ts))
 
 // ═══════════════════════════════════════════════════════════════
 // PREFERENCES
 // ═══════════════════════════════════════════════════════════════
 
 fun Context.getPrefs() = getSharedPreferences("serein_prefs", Context.MODE_PRIVATE)
-fun Context.getColorScheme(): ColorScheme =
-    ColorScheme.valueOf(getPrefs().getString("color_scheme", ColorScheme.TAN.name)!!)
-fun Context.saveColorScheme(s: ColorScheme) {
-    getPrefs()
-        .edit()
-        .putString("color_scheme", s.name)
-        .apply()
-}
+fun Context.isIntroSeen() = getPrefs().getBoolean("intro_seen", false)
+fun Context.setIntroSeen() = getPrefs().edit().putBoolean("intro_seen", true).apply()
+
 private val schemeAliasSuffix = mapOf(
     ColorScheme.TAN to "Tan",
     ColorScheme.PAPER to "Paper",
@@ -562,59 +138,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DailySnapshotWorker.schedule(applicationContext)
+        BackupWorker.startIfDue(applicationContext)
         setContent { SereinApp() }
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════
-// SPLASH
-// ═══════════════════════════════════════════════════════════════
-
-@Composable
-fun SplashScreen(c: SchemeColors, onDone: () -> Unit) {
-    var visible by remember { mutableStateOf(false) }
-    // Uses .alpha() rather than graphicsLayer to avoid an extra import
-    val alphaVal by animateFloatAsState(if (visible) 1f else 0f, tween(600))
-    val nudge    by animateFloatAsState(if (visible) 0f else 12f, tween(700, easing = EaseOutCubic))
-
-    LaunchedEffect(Unit) { visible = true; delay(1800); onDone() }
-
-    Box(Modifier.fillMaxSize().background(c.bg), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.offset(y = nudge.dp).alpha(alphaVal)
-        ) {
-            Box(
-                Modifier.size(56.dp).clip(RoundedCornerShape(16.dp))
-                    .background(c.accentFaint)
-                    .border(1.dp, c.accentDim.copy(alpha = 0.5f), RoundedCornerShape(16.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                // Same mark as the launcher icon, recolored from the active theme:
-                // five circles, shrinking and drifting inward, darkening as they converge.
-                val ring0 = lerp(c.accent, Color.White, 0.55f)
-                val ring1 = lerp(c.accent, Color.White, 0.28f)
-                val ring2 = c.accent
-                val ring3 = c.accentDim
-                val ring4 = lerp(c.accentDim, Color.Black, 0.35f)
-                Canvas(Modifier.size(40.dp)) {
-                    val w = size.minDimension
-                    val cx = size.width / 2f
-                    val cy = size.height / 2f
-                    fun ringOffset(n: Int) = w * 0.02037f * n
-                    drawCircle(ring0, radius = w * 0.2407f, center = Offset(cx, cy))
-                    drawCircle(ring1, radius = w * 0.1926f, center = Offset(cx + ringOffset(1), cy + ringOffset(1)))
-                    drawCircle(ring2, radius = w * 0.1444f, center = Offset(cx + ringOffset(2), cy + ringOffset(2)))
-                    drawCircle(ring3, radius = w * 0.0963f, center = Offset(cx + ringOffset(3), cy + ringOffset(3)))
-                    drawCircle(ring4, radius = w * 0.0482f, center = Offset(cx + ringOffset(4), cy + ringOffset(4)))
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            Text("SEREIN", color = c.accent, fontSize = 13.sp,
-                letterSpacing = 5.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(6.dp))
-            Text("Screen Intelligence", color = c.text3, fontSize = 12.sp, letterSpacing = 1.sp)
-        }
     }
 }
 
@@ -622,26 +147,54 @@ fun SplashScreen(c: SchemeColors, onDone: () -> Unit) {
 // ROOT
 // ═══════════════════════════════════════════════════════════════
 
+private enum class Stage { Update, Intro, Permission, Main }
+
 @Composable
 fun SereinApp() {
     val ctx = LocalContext.current
     var scheme     by remember { mutableStateOf(ctx.getColorScheme()) }
     var hasPerm    by remember { mutableStateOf(UsageHelper.hasPermission(ctx)) }
-    var showSplash by remember { mutableStateOf(true) }
+    // Someone who already granted access knows the app, so they never see the welcome.
+    var introSeen  by remember { mutableStateOf(hasPerm || ctx.isIntroSeen()) }
     val c = scheme.colors()
 
     // Safety net: keep the launcher icon in sync with the saved scheme even if
     // the component-enabled state ever drifts (e.g. after an app update).
     //LaunchedEffect(Unit) { ctx.applyLauncherIconFor(scheme) }
 
-    when {
-        showSplash -> SplashScreen(c) { showSplash = false }
-        !hasPerm   -> PermissionScreen(c) {
-            UsageHelper.openPermissionSettings(ctx)
-            hasPerm = UsageHelper.hasPermission(ctx)
+    // Look again every time you come back, so granting access in Settings moves straight on.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) Updater.checkOnOpen(ctx)
+            if (event == Lifecycle.Event.ON_RESUME) hasPerm = UsageHelper.hasPermission(ctx)
         }
-        else       -> MainNav(c, scheme) { newScheme ->
-            scheme = newScheme; ctx.saveColorScheme(newScheme)
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    val requiredUpdate by Updater.required.collectAsState()
+    val updateState by Updater.state.collectAsState()
+
+    val stage = when {
+        requiredUpdate != null -> Stage.Update
+        hasPerm -> Stage.Main
+        introSeen -> Stage.Permission
+        else -> Stage.Intro
+    }
+    SereinTheme(c) {
+        Crossfade(stage, Modifier.fillMaxSize().background(c.bg).systemBarsPadding(), tween(250), label = "stage") { st ->
+            when (st) {
+                Stage.Update -> requiredUpdate?.let { update ->
+                    RequiredUpdateScreen(c, update, updateState,
+                        onInstall = { Updater.install(ctx, update) }, onSkip = Updater::skipForNow)
+                }
+                Stage.Intro -> IntroScreen(c) { ctx.setIntroSeen(); introSeen = true }
+                Stage.Permission -> PermissionScreen(c) { UsageHelper.openPermissionSettings(ctx) }
+                Stage.Main -> MainNav(c, scheme) { newScheme ->
+                    scheme = newScheme; ctx.saveColorScheme(newScheme)
+                }
+            }
         }
     }
 }
@@ -652,1257 +205,953 @@ fun SereinApp() {
 
 @Composable
 fun PermissionScreen(c: SchemeColors, onGrant: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().background(c.bg).padding(40.dp),
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column {
-            Spacer(Modifier.height(48.dp))
-            Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp))
-                    .background(c.accentFaint)
-                    .border(1.dp, c.accentDim.copy(alpha=0.4f), RoundedCornerShape(9.dp)),
-                    contentAlignment = Alignment.Center) {
-                    Text("S", color=c.accent, fontSize=16.sp, fontWeight=FontWeight.Thin)
-                }
-                Column {
-                    Text("SEREIN", color=c.accent, fontSize=11.sp,
-                        letterSpacing=3.sp, fontWeight=FontWeight.Medium)
-                    Text("Screen Intelligence", color=c.text3, fontSize=10.sp)
-                }
+    Column(Modifier.fillMaxSize().padding(bottom = 24.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Spacer(Modifier.height(72.dp))
+            Column(Modifier.padding(horizontal = 24.dp)) {
+                Text("Allow usage access", color = c.text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                Text("Serein needs this to see which apps you use and for how long. Your usage data stays on this phone.",
+                    color = c.text2, fontSize = 16.sp, lineHeight = 23.sp)
+            }
+            Spacer(Modifier.height(28.dp))
+            Card(c) {
+                DetailRow(c, "1. Find Serein in the list", "")
+                Divider(c)
+                DetailRow(c, "2. Turn on usage access", "")
+                Divider(c)
+                DetailRow(c, "3. Come back here", "")
             }
         }
-        Column {
-            Text("One permission\nto begin.", color=c.text, fontSize=36.sp,
-                fontWeight=FontWeight.Thin, lineHeight=44.sp)
-            Spacer(Modifier.height(12.dp))
-            Text("Serein reads usage data on-device only.\nNothing is ever sent anywhere.",
-                color=c.text3, fontSize=13.sp, lineHeight=20.sp)
-            Spacer(Modifier.height(32.dp))
-            listOf("Tap the button below","Find Serein in the list",
-                   "Toggle usage access on","Come back here").forEachIndexed { i, step ->
-                Row(Modifier.padding(vertical=7.dp),
-                    horizontalArrangement=Arrangement.spacedBy(14.dp),
-                    verticalAlignment=Alignment.CenterVertically) {
-                    Box(Modifier.size(24.dp).clip(RoundedCornerShape(12.dp))
-                        .background(c.accentFaint), contentAlignment=Alignment.Center) {
-                        Text("${i+1}", color=c.accent, fontSize=11.sp, fontWeight=FontWeight.Medium)
-                    }
-                    Text(step, color=c.text2, fontSize=13.sp)
-                }
-            }
-        }
-        Column {
-            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                .background(c.accentFaint)
-                .border(1.dp, c.accentDim.copy(alpha=0.4f), RoundedCornerShape(12.dp))
-                .clickable { onGrant() }
-                .padding(vertical=16.dp), contentAlignment=Alignment.Center) {
-                Text("Open Usage Access Settings →", color=c.accent,
-                    fontSize=14.sp, fontWeight=FontWeight.Medium)
-            }
-            Spacer(Modifier.height(32.dp))
-        }
+        PrimaryButton(c, "Open settings", onClick = onGrant)
     }
 }
 
 // ═══════════════════════════════════════════════════════════════
 // MAIN NAV
 // ═══════════════════════════════════════════════════════════════
+
+/** What MainNav is showing. [depth] picks the slide direction: deeper screens come in from the right. */
+private sealed class Dest(val depth: Int) {
+    object Home : Dest(0)
+    /** The Week and Year charts. */
+    object Stats : Dest(0)
+    object Settings : Dest(0)
+    object AddTimer : Dest(1)
+    object Update : Dest(2)
+    object Counted : Dest(2)
+    object Recording : Dest(2)
+    data class Day(val day: DaySummary) : Dest(2)
+    data class InCategory(val category: Category) : Dest(1)
+    data class Period(val title: String, val usage: PeriodUsage) : Dest(2)
+    data class Timeline(val day: DaySummary) : Dest(2)
+    data class App(val app: DayAppUsage, val dayStart: Long) : Dest(3)
+}
+
+/** Past days by day start, so the week chart loads each day once. */
+class PastDays {
+    val loaded = mutableStateMapOf<Long, DayUsage>()
+    suspend fun load(ctx: Context, start: Long) {
+        if (start !in loaded) loaded[start] = try {
+            UsageHelper.getDay(ctx, start)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { DayUsage.EMPTY }
+    }
+}
+
 @Composable
 fun MainNav(c: SchemeColors, scheme: ColorScheme, onSchemeChange: (ColorScheme) -> Unit) {
     val ctx = LocalContext.current
-    var tab  by remember { mutableStateOf(0) }
-    var apps by remember { mutableStateOf<List<AppUsage>>(emptyList()) }
+    var tab by rememberSaveable { mutableStateOf(0) }   // Home, Week, Settings
+    var inUpdate by rememberSaveable { mutableStateOf(false) }
+    var inCounted by rememberSaveable { mutableStateOf(false) }
+    var inRecording by rememberSaveable { mutableStateOf(false) }
+    var addingTimer by rememberSaveable { mutableStateOf(false) }
+    var todayUsage by remember { mutableStateOf(DayUsage.EMPTY) }
     var days by remember { mutableStateOf<List<DaySummary>>(emptyList()) }
-    var phoneUnlocks by remember { mutableStateOf(0) }
-    var unlockBounds by remember { mutableStateOf<Pair<Long?,Long?>>(Pair(null,null)) }
     var loading by remember { mutableStateOf(true) }
+    var timers by remember { mutableStateOf<List<AppTimer>>(emptyList()) }
+    var weekChanges by remember { mutableStateOf<List<AppChange>?>(null) }
+    var canNotify by remember { mutableStateOf(true) }
+    var recording by remember { mutableStateOf<Recording.Status?>(null) }
+    var backupError by remember { mutableStateOf<String?>(null) }
+    val pastDays = remember { PastDays() }
 
-    // NEW
-    var selectedApp by remember { mutableStateOf<AppUsage?>(null) }
+    var selectedApp by remember { mutableStateOf<Dest.App?>(null) }
     var selectedDay by remember { mutableStateOf<DaySummary?>(null) }
+    var selectedTimeline by remember { mutableStateOf<DaySummary?>(null) }
+    var selectedCategory by remember { mutableStateOf<Category?>(null) }
+    var selectedPeriod by remember { mutableStateOf<Dest.Period?>(null) }
 
     var refreshKey by remember { mutableStateOf(0) }
 
+    // Reads again every time Serein comes to the front, then every 15 seconds while it stays there.
+    val lifecycle = LocalLifecycleOwner.current
     LaunchedEffect(refreshKey) {
-    phoneUnlocks = try { UsageHelper.getPhoneUnlockCount(ctx) } catch (e: CancellationException) { throw e } catch (e: Exception) { 0 }
-    while (true) {
-
-        loading = true
-
-        try {
-            apps = UsageHelper.getApps(ctx)
-            UsageHelper.persistTodaySnapshot(ctx, apps)
-            days = UsageHelper.getDays(ctx, 365)
-            unlockBounds = UsageHelper.getTodayUnlockBounds(ctx)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Keep whatever was last loaded rather than crashing the whole app;
-            // just retry on the next cycle.
-        }
-
-        loading = false
-
-        delay(15000)
-    }
-}
-    // NEW
-    if (selectedApp != null) {
-        AppDetailScreen(
-            c = c,
-            app = selectedApp!!,
-            onBack = { selectedApp = null }
-        )
-        return
-    }
-    if (selectedDay != null) {
-        ExpandedDayDetailScreen(
-            c = c,
-            day = selectedDay!!,
-            onBack = { selectedDay = null },
-            onOpenApp = { historicApp ->
-                selectedApp = apps.firstOrNull { it.packageName == historicApp.packageName }
-                    ?: historicApp.asAppUsage(selectedDay!!.startMillis)
-                selectedDay = null
-            }
-        )
-        return
-    }
-
-    // Keep navigation intentionally small. Deeper analytics live within Stats,
-    // so the home experience stays calm rather than feeling like a data tool.
-    val navItems = listOf("Today", "Settings")
-
-    Box(Modifier.fillMaxSize().background(c.bg)) {
-        Box(Modifier.fillMaxSize().padding(bottom = 64.dp)) {
-
-            if (loading) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Reading your data…", color=c.text3, fontSize=14.sp)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "This may take a moment",
-                            color=c.text3.copy(alpha=0.5f),
-                            fontSize=11.sp
-                        )
-                    }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                try {
+                    Timers.check(ctx)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Show what is saved, and try again on the next cycle.
                 }
-            } else {
+                try {
+                    val loaded = UsageHelper.getDays(ctx)
+                    todayUsage = UsageHelper.getDay(ctx, loaded.last().startMillis)
+                    timers = UsageHelper.getTimers(ctx)
+                    weekChanges = UsageHelper.getWeekChanges(ctx)
+                    canNotify = Timers.canNotify(ctx)
+                    recording = Recording.status(ctx)
+                    backupError = AutoBackup.state(ctx)?.error
+                    days = loaded
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Keep whatever was last loaded rather than crashing the whole app.
+                }
 
-                when (tab) {
-                    0 -> TodayTab(
-                        c,
-                        apps,
-                        days,
-                        unlockBounds,
-                        phoneUnlocks,
-                        { refreshKey++ },
-                        onOpenApp = { selectedApp = it },
-                        onOpenDay = { selectedDay = it }
+                // The first load shows a spinner; later ones update the screen in place.
+                loading = false
+
+                delay(15000)
+            }
+        }
+    }
+
+    val todayStart = days.lastOrNull()?.startMillis ?: 0L
+    fun usageOn(start: Long) = if (start == todayStart) todayUsage else pastDays.loaded[start]
+    fun openApp(app: DayAppUsage, dayStart: Long) { selectedApp = Dest.App(app, dayStart) }
+    // After a change to what counts or what is saved, no loaded day can be trusted any more.
+    fun reload() { pastDays.loaded.clear(); refreshKey++ }
+
+    val dest = selectedApp
+        ?: selectedTimeline?.let { Dest.Timeline(it) }
+        ?: selectedDay?.let { Dest.Day(it) }
+        ?: selectedPeriod
+        ?: when {
+            tab == 2 && inUpdate -> Dest.Update
+            tab == 2 && inCounted -> Dest.Counted
+            tab == 2 && inRecording -> Dest.Recording
+            tab == 2 -> Dest.Settings
+            tab == 1 -> Dest.Stats
+            addingTimer -> Dest.AddTimer
+            else -> selectedCategory?.let { Dest.InCategory(it) } ?: Dest.Home
+        }
+    // Remembers scroll positions, so coming back lands where you left off.
+    val saved = rememberSaveableStateHolder()
+
+    // Back from the other tabs goes to Home instead of closing the app.
+    val onTab = dest == Dest.Home || dest == Dest.Stats || dest == Dest.Settings
+    BackHandler(enabled = onTab && tab != 0) { tab = 0 }
+
+    Column(Modifier.fillMaxSize().background(c.bg)) {
+        AnimatedContent(
+            targetState = dest,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            transitionSpec = {
+                if (targetState.depth == initialState.depth) return@AnimatedContent fadeIn(tween(180)).togetherWith(fadeOut(tween(120)))
+                val dir = if (targetState.depth > initialState.depth) 1 else -1
+                (slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { w -> dir * w / 3 } + fadeIn(tween(260)))
+                    .togetherWith(
+                        slideOutHorizontally(tween(320, easing = FastOutSlowInEasing)) { w -> -dir * w / 6 } + fadeOut(tween(200))
                     )
-                    1 -> SettingsTab(c, scheme, onSchemeChange)
+            },
+            label = "screen"
+        ) { target ->
+            when (target) {
+                is Dest.App -> {
+                    LaunchedEffect(target.dayStart) { if (target.dayStart != todayStart) pastDays.load(ctx, target.dayStart) }
+                    AppDetailScreen(c, target.app, target.dayStart, isToday = target.dayStart == todayStart,
+                        day = usageOn(target.dayStart), change = weekChanges?.firstOrNull { it.packageName == target.app.packageName },
+                        timer = timers.firstOrNull { it.packageName == target.app.packageName },
+                        onTimerSaved = ::reload, onBack = { selectedApp = null })
                 }
-            }
-        }
-
-        Column(Modifier.align(Alignment.BottomCenter)) {
-
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(c.border)
-            )
-
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(c.bg)
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-
-                navItems.forEachIndexed { i, label ->
-
-                    val active = tab == i
-
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .clickable { tab = i }
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-
-                        Box(
-                            Modifier
-                                .size(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(if (active) c.accent else Color.Transparent)
-                        )
-
-                        Spacer(Modifier.height(4.dp))
-
-                        Text(
-                            label,
-                            color = if (active) c.accent else c.text3,
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            letterSpacing = 0.2.sp
-                        )
+                // The day stays selected while an app is open, so back from the app returns to it.
+                is Dest.Day -> {
+                    BackHandler { selectedDay = null }
+                    val usage = usageOn(target.day.startMillis)
+                    LaunchedEffect(target.day.startMillis) { if (usage == null) pastDays.load(ctx, target.day.startMillis) }
+                    AppListScreen(c, dayTitle(target.day, todayStart), usage?.minutes ?: target.day.minutes, usage?.apps,
+                        onBack = { selectedDay = null }, onOpenApp = { openApp(it, target.day.startMillis) })
+                }
+                is Dest.Timeline -> {
+                    BackHandler { selectedTimeline = null }
+                    val usage = usageOn(target.day.startMillis)
+                    LaunchedEffect(target.day.startMillis) { if (usage == null) pastDays.load(ctx, target.day.startMillis) }
+                    TimelineScreen(c, dayTitle(target.day, todayStart), target.day.startMillis, usage,
+                        onBack = { selectedTimeline = null })
+                }
+                is Dest.Period -> {
+                    BackHandler { selectedPeriod = null }
+                    AppListScreen(c, target.title, target.usage.minutes, target.usage.apps,
+                        onBack = { selectedPeriod = null },
+                        onOpenApp = { openApp(it, todayStart) })
+                }
+                Dest.Settings -> saved.SaveableStateProvider("settings") {
+                    SettingsScreen(c, scheme, onSchemeChange, 
+                        onOpenUpdate = { inUpdate = true }, onOpenCounted = { inCounted = true },
+                        onOpenRecording = { inRecording = true }, onRestored = ::reload, recording = recording)
+                }
+                Dest.Update -> UpdateScreen(c, onBack = { inUpdate = false })
+                Dest.Counted -> CountedAppsScreen(c, onBack = { inCounted = false }, onChanged = ::reload)
+                Dest.Recording -> RecordingScreen(c, recording, days, onBack = { inRecording = false })
+                is Dest.InCategory -> {
+                    BackHandler { selectedCategory = null }
+                    val apps = todayUsage.apps.filter { categoryOf(ctx, it.packageName) == target.category }
+                    AppListScreen(c, target.category.label, apps.sumOf { it.millis } / 60_000, apps,
+                        onBack = { selectedCategory = null }, onOpenApp = { openApp(it, todayStart) })
+                }
+                Dest.AddTimer -> AddTimerScreen(c, timers.map { it.packageName }.toSet(),
+                    onBack = { addingTimer = false }, onSaved = ::reload)
+                Dest.Home -> when {
+                    loading -> Loading(c)
+                    days.isEmpty() -> EmptyNote(c, UNREADABLE)
+                    else -> saved.SaveableStateProvider("home") {
+                        val notice = when {
+                            recording?.stalled == true -> Notice("Recording has stopped in the background",
+                                "Tap to fix it, so no days are lost") { inUpdate = false; inCounted = false; inRecording = true; tab = 2 }
+                            backupError != null -> Notice("The weekly backup didn't work", backupError.orEmpty()) { tab = 2 }
+                            else -> null
+                        }
+                        HomeScreen(c, todayUsage, timers, canNotify, notice,
+                            onOpenStats = { tab = 1 },
+                            onOpenCategory = { selectedCategory = it },
+                            onOpenTimer = { openApp(DayAppUsage(it.label, it.packageName, it.used), todayStart) },
+                            onAddTimer = { addingTimer = true })
                     }
                 }
+                Dest.Stats -> if (loading) Loading(c) else saved.SaveableStateProvider("stats") {
+                    StatsScreen(
+                        c, todayUsage, days, pastDays, weekChanges,
+                        onOpenApp = ::openApp,
+                        onOpenDay = { selectedDay = it },
+                        onOpenTimeline = { selectedTimeline = it },
+                        onOpenPeriod = { title, usage -> selectedPeriod = Dest.Period(title, usage) }
+                    )
+                }
             }
         }
+        if (onTab) BottomBar(c, TABS, tab) { tab = it }
     }
 }
+
+private val TABS = listOf(Tab("Home", R.drawable.ic_home), Tab("Week", R.drawable.ic_week), Tab("Settings", R.drawable.ic_settings))
+private const val UNREADABLE = "Your usage couldn't be read. Trying again shortly."
+
 // ═══════════════════════════════════════════════════════════════
-// TODAY TAB
+// WEEK AND YEAR
 // ═══════════════════════════════════════════════════════════════
+
+private fun dayTitle(day: DaySummary, todayStart: Long) =
+    if (day.startMillis == todayStart) "Today" else "${day.label}, ${day.date}"
+
+/** Midnight on the Monday of the week that [millis] falls in. */
+private fun mondayOf(millis: Long) = Calendar.getInstance().apply {
+    timeInMillis = millis
+    set(Calendar.HOUR_OF_DAY,0); set(Calendar.MINUTE,0); set(Calendar.SECOND,0); set(Calendar.MILLISECOND,0)
+    add(Calendar.DAY_OF_YEAR, -((get(Calendar.DAY_OF_WEEK) + 5) % 7)) // Mon=0 ... Sun=6
+}.timeInMillis
+
+/** One place in a Monday to Sunday week. [day] is null in the future or before the history starts. */
+private class DaySlot(val start: Long, val day: DaySummary?) {
+    val coverage get() = day?.coverage ?: Coverage.FULL
+    val number: String = SimpleDateFormat("d", Locale.getDefault()).format(Date(start))
+    val letter: String = SimpleDateFormat("EEE", Locale.getDefault()).format(Date(start)).take(1)
+    val name: String = SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(Date(start))
+}
+
+private fun weeksOf(days: List<DaySummary>): List<List<DaySlot>> =
+    days.groupBy { mondayOf(it.startMillis) }.toSortedMap().map { (monday, inWeek) ->
+        val byStart = inWeek.associateBy { it.startMillis }
+        (0..6).map { i ->
+            val start = Calendar.getInstance().apply { timeInMillis = monday; add(Calendar.DAY_OF_YEAR, i) }.timeInMillis
+            DaySlot(start, byStart[start])
+        }
+    }
+
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
-fun TodayTab(
+fun StatsScreen(
     c: SchemeColors,
-    apps: List<AppUsage>,
+    todayUsage: DayUsage,
     days: List<DaySummary>,
-    unlockBounds: Pair<Long?,Long?>,
-    phoneUnlocks: Int,
-    onRefresh: () -> Unit,
-    onOpenApp: (AppUsage) -> Unit,
-    onOpenDay: (DaySummary) -> Unit
-)
- {
-    var selectedDay by remember { mutableStateOf<DaySummary?>(null) }
-    var historicalApps by remember { mutableStateOf<List<DayAppUsage>>(emptyList()) }
-    var historicalUnlocks by remember { mutableStateOf<Int?>(null) }
-    val ctx = LocalContext.current
-
-    LaunchedEffect(days) {
-        if (selectedDay == null) selectedDay = days.lastOrNull()
-    }
-    LaunchedEffect(selectedDay?.startMillis) {
-        val selected = selectedDay ?: return@LaunchedEffect
-        if (selected != days.lastOrNull()) {
-            historicalApps = emptyList()
-            historicalUnlocks = null
-            try {
-                historicalApps = UsageHelper.getAppsForDay(ctx, selected.startMillis)
-                historicalUnlocks = UsageHelper.getUnlockCountForDay(ctx, selected.startMillis)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) { /* leave defaults, don't crash */ }
-        }
-    }
-
-    val viewingToday = selectedDay == days.lastOrNull()
-    val displayApps = if (viewingToday) apps else historicalApps.map { app ->
-        AppUsage(app.packageName, app.label, app.minutes, app.minutes, app.minutes, app.minutes,
-            getCategory(app.packageName), 0, 0, 0, 0, IntArray(24), selectedDay?.startMillis ?: 0L, 0)
-    }
-    val total       = if (viewingToday) apps.sumOf { it.todayMinutes } else (selectedDay?.minutes ?: 0L)
-    val unlocks = if (viewingToday) phoneUnlocks else historicalUnlocks ?: 0
-    val deepSess    = displayApps.sumOf { app -> app.hourlyMinutes.count { it >= 10 }.toLong() }
-    val avg7        = if (days.size>=7) days.takeLast(7).dropLast(1).map{it.minutes}.average().toLong() else 0L
-    val delta       = total - avg7
-    val maxMin      = displayApps.maxOfOrNull { it.todayMinutes } ?: 1L
-    val todayStr    = SimpleDateFormat("EEEE · d MMMM", Locale.getDefault()).format(Date()).uppercase()
-    val totalShort  = displayApps.sumOf { it.shortSessionCount }
-    val topCategory = displayApps.groupBy { it.category }
-        .maxByOrNull { e -> e.value.sumOf { it.todayMinutes } }?.key ?: "—"
-
-    // Intentionality score 0–100
-    val deliberateApps = setOf("Reading","Music","Productivity","Maps","Health")
-    val reflexiveApps  = setOf("Social","Browser","Video")
-    val deliberateMin  = displayApps.filter { it.category in deliberateApps }.sumOf { it.todayMinutes }
-    val reflexiveMin   = displayApps.filter { it.category in reflexiveApps  }.sumOf { it.todayMinutes }
-    val intentScore    = if (deliberateMin + reflexiveMin > 0)
-        ((deliberateMin.toFloat() / (deliberateMin + reflexiveMin)) * 100).toInt() else 0
-
-    // Longest break between unlocks (approximate from hourly gaps)
-    val longestBreakStr = if (unlockBounds.first != null && unlockBounds.second != null) {
-        val gapMs = unlockBounds.second!! - unlockBounds.first!!
-        val gapMin = gapMs / 60_000
-        if (gapMin > 60) "${gapMin/60}h ${gapMin%60}m" else "${gapMin}m"
-    } else "—"
-
-    // Group into real calendar weeks (Monday–Sunday), not just trailing chunks of 7.
-    // The first card may hold fewer than 7 days if the retained history starts
-    // mid-week; the list opens on the last card (the current week).
-    val weeks = days.groupBy { d ->
-        Calendar.getInstance().apply {
-            timeInMillis = d.startMillis
-            set(Calendar.HOUR_OF_DAY,0); set(Calendar.MINUTE,0); set(Calendar.SECOND,0); set(Calendar.MILLISECOND,0)
-            val daysSinceMonday = (get(Calendar.DAY_OF_WEEK) + 5) % 7 // Mon=0 ... Sun=6
-            add(Calendar.DAY_OF_YEAR, -daysSinceMonday)
-        }.timeInMillis
-    }.toSortedMap().values.toList()
-    val weekListState = rememberLazyListState()
-    LaunchedEffect(weeks.size) {
-        if (weeks.isNotEmpty()) weekListState.scrollToItem(weeks.lastIndex)
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 40.dp)
-    ) {
-
-        // ── 1. HEADER ────────────────────────────────────────────
-        item {
-            ScreenHeader(c, if (viewingToday) "Today" else selectedDay?.label ?: "Today",
-                if (viewingToday) todayStr.lowercase() else selectedDay?.date ?: "", onRefresh)
-            Spacer(Modifier.height(20.dp))
-        }
-
-        // ── 2. HERO NUMBER + DELTA ────────────────────────────────
-        item {
-            Column(Modifier.padding(horizontal = 28.dp)) {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        fmt(total),
-                        color = c.text,
-                        fontSize = 52.sp,
-                        fontWeight = FontWeight.Light,
-                        letterSpacing = (-2).sp,
-                        modifier = Modifier.clickable { selectedDay?.let(onOpenDay) }
-                    )
-                    if (avg7 > 0 && delta != 0L) {
-                        val sign = if (delta > 0) "↑" else "↓"
-                        val col  = if (delta > 15) c.red else if (delta < -15) c.green else c.text3
-                        Column(Modifier.padding(bottom = 20.dp)) {
-                            Text("$sign ${fmt(abs(delta))}", color = col,
-                                fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("vs 7-day avg", color = c.text3, fontSize = 10.sp)
-                        }
-                    }
-                }
-                if (!viewingToday) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("Viewing past day · tap screen time for details", color = c.accentDim,
-                        fontSize = 10.sp, letterSpacing = 0.3.sp)
-                }
-                Spacer(Modifier.height(20.dp))
-            }
-        }
-
-        // ── 3. UNLOCKS (left, large) + INTENTIONALITY (right) ────
-        item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                // Unlocks — same visual weight as hero
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        "$unlocks×",
-                        color = c.accent,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Light,
-                        letterSpacing = (-0.5).sp
-                    )
-                    Column(Modifier.padding(bottom = 5.dp)) {
-                        Text("phone", color = c.text3, fontSize = 10.sp)
-                        Text("opens", color = c.text3, fontSize = 10.sp)
-                    }
-                }
-
-                // Intentionality score — right aligned
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        "$intentScore",
-                        color = if (intentScore >= 60) c.green else if (intentScore >= 40) c.accent else c.red,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Light
-                    )
-                    Text("intentionality", color = c.text3, fontSize = 9.sp)
-                    Text(
-                        if (intentScore >= 60) "↑ deliberate" else if (intentScore >= 40) "mixed" else "↓ reflexive",
-                        color = c.text3,
-                        fontSize = 9.sp
-                    )
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-        }
-
-        // ── 4. SWIPEABLE WEEK HISTORY ─────────────────────────────
-        item {
-            LazyRow(
-                state = weekListState,
-                flingBehavior = rememberSnapFlingBehavior(weekListState),
-                contentPadding = PaddingValues(horizontal = 28.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(weeks) { week ->
-                    val maxDay = week.maxOfOrNull { it.minutes }?.coerceAtLeast(1) ?: 1L
-                    val weekTotal = week.sumOf { it.minutes }
-                    val weekOfYear = Calendar.getInstance().apply {
-                        timeInMillis = week.last().startMillis
-                        firstDayOfWeek = Calendar.MONDAY
-                        minimalDaysInFirstWeek = 4
-                    }.get(Calendar.WEEK_OF_YEAR)
-                    Box(Modifier.width(304.dp).clip(RoundedCornerShape(12.dp)).background(c.surface)
-                        .border(1.dp, c.border, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 12.dp)) {
-                        Column {
-                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                                Text("WEEK $weekOfYear", color = c.text3, fontSize = 9.sp,
-                                    letterSpacing = 1.sp, fontWeight = FontWeight.Medium)
-                                Text(fmt(weekTotal) + " total", color = c.accentDim, fontSize = 9.sp)
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Row(Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.Bottom) {
-                                week.forEachIndexed { i, d ->
-                                    val active = d == selectedDay
-                                    val aboveAvg = d.minutes > avg7 * 1.2
-                                    val fraction = (d.minutes.toFloat() / maxDay).coerceIn(0.04f, 1f)
-                                    val anim by animateFloatAsState(fraction, tween(400 + i * 50, easing = EaseOutCubic))
-                                    Column(Modifier.weight(1f).clip(RoundedCornerShape(5.dp))
-                                        .clickable { selectedDay = d }.padding(vertical = 2.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Box(Modifier.fillMaxWidth().height(40.dp), contentAlignment = Alignment.BottomCenter) {
-                                            Box(Modifier.fillMaxWidth().fillMaxHeight(anim)
-                                                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-                                                .background(if (active) c.accent else if (aboveAvg) c.barAbove else c.barNormal))
-                                        }
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(d.label.take(1), color = if (active) c.accent else c.text3, fontSize = 9.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-        }
-
-        // ── 5. APP BREAKDOWN HEADER ───────────────────────────────
-        item {
-            Column(Modifier.padding(horizontal = 28.dp)) {
-                Text("APP BREAKDOWN", color = c.text3,
-                    fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(2.dp))
-                Text("time · opens · avg session · trend",
-                    color = c.text3.copy(alpha = 0.6f), fontSize = 9.sp)
-                Spacer(Modifier.height(8.dp))
-            }
-            // Column headers
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 6.dp)
-            ) {
-                Text("App", color = c.text3, fontSize = 9.sp,
-                    letterSpacing = 0.5.sp, modifier = Modifier.weight(1f))
-                Text("Opens", color = c.text3, fontSize = 9.sp,
-                    modifier = Modifier.width(38.dp), textAlign = TextAlign.End)
-                Text("Time", color = c.text3, fontSize = 9.sp,
-                    modifier = Modifier.width(50.dp), textAlign = TextAlign.End)
-            }
-            HLine(c)
-        }
-
-        // ── 6. APP ROWS WITH CIRCULAR RINGS ──────────────────────
-        items(displayApps) { app ->
-            val appFrac   = (app.todayMinutes.toFloat() / maxMin).coerceIn(0f, 1f)
-            // Trend: compare today vs 7-day avg for this app
-            val appAvg7 = (app.weekMinutes / 7f)
-            val trendUp = app.todayMinutes > appAvg7 * 1.15f
-            val trendDn = app.todayMinutes < appAvg7 * 0.85f
-
-            Column(
-                    Modifier
-        .fillMaxWidth()
-        .clickable { onOpenApp(app) }
-        .padding(horizontal = 28.dp)
+    pastDays: PastDays,
+    weekChanges: List<AppChange>?,
+    onOpenApp: (DayAppUsage, Long) -> Unit,
+    onOpenDay: (DaySummary) -> Unit,
+    onOpenTimeline: (DaySummary) -> Unit,
+    onOpenPeriod: (String, PeriodUsage) -> Unit
 ) {
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppIcon(app.packageName, app.label, c, Modifier.size(36.dp))
+    val today = days.lastOrNull()
+    // Start of the picked day, or null for today, so today stays picked as its minutes go up.
+    var pickedStart by rememberSaveable { mutableStateOf<Long?>(null) }
+    val picked = days.firstOrNull { it.startMillis == pickedStart } ?: today
+    var yearly by rememberSaveable { mutableStateOf(false) }
+    var choosingDate by remember { mutableStateOf(false) }
+    // Set after picking a date, until the week chart has moved there.
+    var jumping by remember { mutableStateOf(false) }
 
-                    Spacer(Modifier.width(10.dp))
+    Column(Modifier.fillMaxSize()) {
+        TitleBar(c, "Screen time") {
+            if (picked != null) IconAction(c, R.drawable.ic_calendar, "Go to a date") { choosingDate = true }
+        }
+        // Keep this as if/else: this Compose version crashes on an early return out of a Column.
+        if (picked == null || today == null) {
+            EmptyNote(c, UNREADABLE)
+        } else {
+            PillTabs(c, listOf("Week", "Year"), if (yearly) 1 else 0) { yearly = it == 1 }
+            if (yearly) {
+                YearView(c, todayUsage.minutes, days, onOpenApp = { onOpenApp(it, today.startMillis) }, onOpenPeriod)
+            } else {
+                WeekView(c, todayUsage, days, today, picked, pastDays, weekChanges, jumping, onJumped = { jumping = false },
+                    onPick = { day -> pickedStart = day.startMillis.takeIf { it != today.startMillis } },
+                    onOpenApp, onOpenDay, onOpenTimeline)
+            }
+            if (choosingDate) JumpToDate(c, days, picked, onDismiss = { choosingDate = false }) { day ->
+                choosingDate = false
+                pickedStart = day.startMillis.takeIf { it != today.startMillis }
+                yearly = false
+                jumping = true
+            }
+        }
+    }
+}
 
-                    // App name + category + session info
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            app.label,
-                            color = c.text,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Light,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(app.category, color = c.accentDim, fontSize = 9.sp)
-                            if (app.avgSessionMinutes > 0) {
-                                Text("·", color = c.text3, fontSize = 9.sp)
-                                Text("~${fmt(app.avgSessionMinutes)}/session",
-                                    color = c.text3, fontSize = 9.sp)
-                            }
-                            when {
-                                trendUp -> Text("↑", color = c.red,   fontSize = 9.sp, fontWeight = FontWeight.Medium)
-                                trendDn -> Text("↓", color = c.green, fontSize = 9.sp, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun WeekView(
+    c: SchemeColors,
+    todayUsage: DayUsage,
+    days: List<DaySummary>,
+    today: DaySummary,
+    picked: DaySummary,
+    pastDays: PastDays,
+    weekChanges: List<AppChange>?,
+    jumping: Boolean,
+    onJumped: () -> Unit,
+    onPick: (DaySummary) -> Unit,
+    onOpenApp: (DayAppUsage, Long) -> Unit,
+    onOpenDay: (DaySummary) -> Unit,
+    onOpenTimeline: (DaySummary) -> Unit
+) {
+    val ctx = LocalContext.current
+    val weeks = remember(days) { weeksOf(days) }
+    val viewingToday = picked == today
 
-                    // Opens
-                    Text(
-                        "${app.unlockCount}",
-                        color = c.text2,
-                        fontSize = 12.sp,
-                        modifier = Modifier.width(38.dp),
-                        textAlign = TextAlign.End
-                    )
+    fun usageOn(day: DaySummary) = if (day == today) todayUsage else pastDays.loaded[day.startMillis] ?: DayUsage.EMPTY
+    fun minutesOn(day: DaySummary) = if (day == today) todayUsage.minutes else day.minutes
 
-                    // Time — colored by intensity
-                    Text(
-                        fmt(app.todayMinutes),
-                        color = if (appFrac > 0.7f) c.red else c.accent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.width(50.dp),
-                        textAlign = TextAlign.End
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                HLine(c)
+    val pager = rememberPagerState(
+        initialPage = weeks.indexOfFirst { week -> week.any { it.start == picked.startMillis } }.coerceAtLeast(0)
+    ) { weeks.size }
+    LaunchedEffect(weeks.size) { if (viewingToday) pager.scrollToPage(weeks.lastIndex) }
+    LaunchedEffect(jumping) {
+        if (jumping) {
+            weeks.indexOfFirst { week -> week.any { it.start == picked.startMillis } }.takeIf { it >= 0 }?.let { pager.scrollToPage(it) }
+            onJumped()
+        }
+    }
+    val week = weeks[pager.currentPage.coerceIn(weeks.indices)]
+
+    LaunchedEffect(picked.startMillis, week.first().start) {
+        if (!viewingToday) pastDays.load(ctx, picked.startMillis)
+        week.mapNotNull { it.day }.filter { it.startMillis != today.startMillis }
+            .forEach { pastDays.load(ctx, it.startMillis) }
+    }
+
+    var usual by remember(picked.startMillis) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(picked.startMillis, days) {
+        usual = try {
+            UsageHelper.getUsual(ctx, picked.startMillis)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+    }
+
+    val pickedApps = usageOn(picked).apps
+    val topApps = pickedApps.take(3)
+    val appColors = c.topAppColors
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 4.dp),
+                Arrangement.SpaceBetween) {
+                Text(
+                    when {
+                        viewingToday -> "Today"
+                        else -> "${picked.label}, ${picked.date}"
+                    },
+                    color = c.text2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                )
+                Text("Week total ${fmt(week.sumOf { slot -> slot.day?.let(::minutesOn) ?: 0L })}",
+                    color = c.text2, fontSize = 14.sp)
             }
         }
 
-        // ── 7. BOTTOM INSIGHTS STRIP ──────────────────────────────
+        // Swipe sideways for earlier weeks; tap a day to see it.
         item {
-            Spacer(Modifier.height(16.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.surface)
-                    .border(1.dp, c.border, RoundedCornerShape(10.dp))
-                    .padding(vertical = 12.dp, horizontal = 8.dp)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    BottomInsightCell(c, "$deepSess deep", "sessions")
-                    Box(Modifier.width(1.dp).height(28.dp).background(c.border))
-                    BottomInsightCell(c, "$totalShort checks", "under 2 min")
-                    Box(Modifier.width(1.dp).height(28.dp).background(c.border))
-                    BottomInsightCell(c, longestBreakStr, "longest break")
-                    Box(Modifier.width(1.dp).height(28.dp).background(c.border))
-                    BottomInsightCell(c, topCategory, "top category")
+            HorizontalPager(pager, Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = CARD_MARGIN)) { page ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                    weeks[page].forEach { slot ->
+                        val selected = slot.start == picked.startMillis
+                        Box(
+                            Modifier.weight(1f).height(48.dp)
+                                .semantics { contentDescription = slot.name + coverageNote(slot.coverage)?.let { ", ${it.lowercase()}" }.orEmpty() }
+                                .clip(CircleShape)
+                                .clickable(enabled = slot.day != null) { slot.day?.let(onPick) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(Modifier.size(38.dp).clip(CircleShape)
+                                .background(if (selected) c.pill else Color.Transparent),
+                                contentAlignment = Alignment.Center) {
+                                Text(slot.number, fontSize = 15.sp,
+                                    color = when {
+                                        selected -> c.text
+                                        slot.day == null -> c.text2.copy(alpha = 0.45f)
+                                        else -> c.text2
+                                    },
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                                CoverageMark(c, slot.coverage, Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            val marks = week.map { it.coverage }.distinct().filter { it != Coverage.FULL }.sorted()
+            if (marks.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.Center, Alignment.CenterVertically) {
+                marks.forEach { mark ->
+                    CoverageMark(c, mark, Modifier.padding(start = 12.dp, end = 6.dp))
+                    Text(coverageNote(mark).orEmpty(), color = c.text2, fontSize = 13.sp)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        item {
+            Card(c) {
+                CardTotal(c, fmt(minutesOn(picked)), "Total screen time")
+                val bars = week.map { slot ->
+                    val total = slot.day?.let(::minutesOn) ?: 0L
+                    val onDay = slot.day?.let { usageOn(it).apps }.orEmpty()
+                    val top = topApps.mapIndexed { i, app ->
+                        (onDay.firstOrNull { it.packageName == app.packageName }?.minutes ?: 0L) to appColors[i]
+                    }
+                    val rest = (total - top.sumOf { it.first }).coerceAtLeast(0)
+                    Bar(slot.letter, "${slot.name}, ${fmt(total)}", top + (rest to c.chartRest))
+                }
+                BarChart(c, bars, niceMinutes(bars.maxOf { it.total }), ::axisMinutes,
+                    selected = week.indexOfFirst { it.start == picked.startMillis },
+                    onPick = { i -> week[i].day?.let(onPick) })
+                Spacer(Modifier.height(10.dp))
+                TopApps(c, topApps, appColors, onOpenApp = { onOpenApp(it, picked.startMillis) },
+                    onViewAll = { onOpenDay(picked) })
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
+        val visits = usageOn(picked).visits
+        if (visits.isNotEmpty()) item {
+            TimelineCard(c, visits, topApps, picked.startMillis, onOpen = { onOpenTimeline(picked) })
+            Spacer(Modifier.height(14.dp))
+        }
+
+        item {
+            Card(c) {
+                val unlocks = usageOn(picked).unlocks
+                CardTotal(c, "$unlocks", if (unlocks == 1) "Unlock" else "Unlocks")
+                val bars = week.map { slot ->
+                    val count = slot.day?.let { usageOn(it).unlocks } ?: 0
+                    Bar(slot.letter, "${slot.name}, $count unlocks",
+                        listOf(count.toLong() to if (slot.start == picked.startMillis) c.accent else c.chartRest))
+                }
+                BarChart(c, bars, niceCount(bars.maxOf { it.total }), { "$it" }, height = 100.dp,
+                    selected = week.indexOfFirst { it.start == picked.startMillis },
+                    onPick = { i -> week[i].day?.let(onPick) })
+                Spacer(Modifier.height(16.dp))
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
+        val average = usual?.div(60_000) ?: 0L
+        val difference = minutesOn(picked) - average
+        val topCategory = pickedApps.groupBy { categoryOf(ctx, it.packageName) }
+            .maxByOrNull { e -> e.value.sumOf { it.millis } }?.key
+        val rows = buildList {
+            // A day with lost usage would always look like less.
+            if (average > 0 && picked.coverage == Coverage.FULL) add((if (viewingToday) "Compared with usual by now" else "Compared with the week before") to when {
+                difference > 0 -> "${fmt(difference)} more"
+                difference < 0 -> "${fmt(-difference)} less"
+                else -> "Same"
+            })
+            if (topCategory != null) add("Most used category" to topCategory.label)
+        }
+        if (rows.isNotEmpty()) item {
+            Card(c) {
+                rows.forEachIndexed { i, (label, value) ->
+                    if (i > 0) Divider(c)
+                    DetailRow(c, label, value)
+                }
+            }
+        }
+
+        val changes = weekChanges.orEmpty().filter { it.thisWeek >= 60_000 || it.lastWeek >= 60_000 }.take(5)
+        if (changes.isNotEmpty() && week.last().start >= today.startMillis) item {
+            CardLabel(c, "Compared with this time last week")
+            Card(c) {
+                changes.forEachIndexed { i, change ->
+                    if (i > 0) Divider(c)
+                    Row(Modifier.fillMaxWidth()
+                        .clickable { onOpenApp(DayAppUsage(change.label, change.packageName, 0), today.startMillis) }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        AppIcon(change.packageName, change.label, c, Modifier.size(38.dp))
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(change.label, color = c.text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${fmtTime(change.thisWeek)} this week", color = c.text2, fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text(changeText(change), color = c.text2, fontSize = 15.sp)
+                    }
                 }
             }
         }
     }
 }
 
+/** What is said about a day that Serein couldn't record completely. */
+private fun coverageNote(coverage: Coverage) = when (coverage) {
+    Coverage.FULL -> null
+    Coverage.PARTLY -> "Partly recorded"
+    Coverage.NONE -> "Not recorded"
+}
+
+/** A dot for a day that was partly recorded, or an open one for a day that wasn't. */
+@Composable
+private fun CoverageMark(c: SchemeColors, coverage: Coverage, modifier: Modifier) {
+    val dot = modifier.size(5.dp)
+    when (coverage) {
+        Coverage.FULL -> {}
+        Coverage.PARTLY -> Box(dot.background(c.text2, CircleShape))
+        Coverage.NONE -> Box(dot.border(1.dp, c.text2, CircleShape))
+    }
+}
+
+private fun changeText(change: AppChange): String {
+    val difference = change.thisWeek / 60_000 - change.lastWeek / 60_000
+    return when {
+        difference > 0 -> "${fmt(difference)} more"
+        difference < 0 -> "${fmt(-difference)} less"
+        else -> "Same"
+    }
+}
+
+/** The three most used apps in their chart colors, then the way to the full list. */
+@Composable
+private fun TopApps(
+    c: SchemeColors,
+    apps: List<DayAppUsage>,
+    colors: List<Color>,
+    onOpenApp: (DayAppUsage) -> Unit,
+    onViewAll: () -> Unit
+) {
+    apps.forEachIndexed { i, app ->
+        Row(Modifier.fillMaxWidth().clickable { onOpenApp(app) }.padding(horizontal = 20.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(colors[i]))
+            Spacer(Modifier.width(12.dp))
+            AppIcon(app.packageName, app.label, c, Modifier.size(26.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(app.label, color = c.text, fontSize = 15.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(12.dp))
+            Text(fmtTime(app.millis), color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    CardLink(c, "View all", onViewAll)
+}
+
 // ═══════════════════════════════════════════════════════════════
-// TRENDS TAB
+// YEAR
 // ═══════════════════════════════════════════════════════════════
 
 @Composable
-fun DayDetailScreen(c: SchemeColors, day: DaySummary, onBack: () -> Unit) {
-    var unlocks by remember { mutableStateOf<Int?>(null) }
-    var expanded by remember { mutableStateOf(false) }
+private fun YearView(
+    c: SchemeColors,
+    todayMinutes: Long,
+    days: List<DaySummary>,
+    onOpenApp: (DayAppUsage) -> Unit,
+    onOpenPeriod: (String, PeriodUsage) -> Unit
+) {
     val ctx = LocalContext.current
-
-    BackHandler { onBack() }
-    LaunchedEffect(day.startMillis) {
-        unlocks = try { UsageHelper.getUnlockCountForDay(ctx, day.startMillis) } catch (e: CancellationException) { throw e } catch (e: Exception) { 0 }
+    var history by remember { mutableStateOf<YearHistory?>(null) }
+    // Read again when today's total changes, not on every refresh.
+    LaunchedEffect(todayMinutes, days.size) {
+        history = try {
+            UsageHelper.getYears(ctx)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { history ?: YearHistory(emptyList(), null) }
     }
+    val loaded = history
+    if (loaded == null) {
+        Loading(c)
+    } else {
+        YearContent(c, loaded, days, onOpenApp, onOpenPeriod)
+    }
+}
 
-    if (expanded) {
-        ExpandedDayDetailScreen(c, day, onBack = { expanded = false }, onOpenApp = {})
+/** One year at a time. Tap a month to see only that month; tap it again for the whole year. */
+@Composable
+fun YearContent(
+    c: SchemeColors,
+    history: YearHistory,
+    days: List<DaySummary>,
+    onOpenApp: (DayAppUsage) -> Unit,
+    onOpenPeriod: (String, PeriodUsage) -> Unit
+) {
+    var pickedYear by rememberSaveable { mutableStateOf<Int?>(null) }
+    var pickedMonth by rememberSaveable { mutableStateOf<Int?>(null) }
+    val year = history.years.firstOrNull { it.year == pickedYear } ?: history.years.lastOrNull()
+    if (year == null) {
+        Text("Your history couldn't be read.", color = c.text2, fontSize = 16.sp, modifier = Modifier.padding(24.dp))
         return
     }
+    fun monthName(month: Int, pattern: String) =
+        SimpleDateFormat(pattern, Locale.getDefault()).format(GregorianCalendar(year.year, month, 1).time)
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+    val month = pickedMonth
+    val title = if (month == null) "${year.year}" else monthName(month, "LLLL yyyy")
+    val usage = if (month == null) year.all else year.months[month]
+    val topApps = usage.apps.take(3)
+
+    // The year or month on screen, cut off at this moment if it isn't over yet.
+    val from = GregorianCalendar(year.year, month ?: 0, 1).timeInMillis
+    val end = (if (month == null) GregorianCalendar(year.year + 1, 0, 1) else GregorianCalendar(year.year, month + 1, 1)).timeInMillis
+    val now = System.currentTimeMillis()
+    val until = minOf(end, now)
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)) {
+        if (history.years.size > 1) item {
+            val at = history.years.indexOf(year)
+            fun goTo(index: Int): (() -> Unit)? = history.years.getOrNull(index)?.let { other ->
+                { pickedYear = other.year; pickedMonth = null }
+            }
+            Stepper(c, "${year.year}", "Previous year", "Next year", goTo(at - 1), goTo(at + 1))
+        }
         item {
-            Column(Modifier.padding(horizontal = 28.dp, vertical = 52.dp)) {
-                Text("‹ Back", color = c.accent, fontSize = 13.sp, modifier = Modifier.clickable { onBack() })
-                Spacer(Modifier.height(28.dp))
-                Text(day.date, color = c.text, fontSize = 34.sp, fontWeight = FontWeight.Light)
-                Spacer(Modifier.height(5.dp))
-                Text(day.label.uppercase(), color = c.text3, fontSize = 10.sp, letterSpacing = 1.sp)
-                Spacer(Modifier.height(24.dp))
-                HLine(c)
-                Spacer(Modifier.height(22.dp))
-                Text(fmt(day.minutes), color = c.accent, fontSize = 54.sp, fontWeight = FontWeight.Light)
-                Text("screen time", color = c.text3, fontSize = 11.sp)
-                Spacer(Modifier.height(28.dp))
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.surface)
-                    .border(1.dp, c.border, RoundedCornerShape(14.dp)).padding(vertical = 18.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        MetricCell(c, "PICKUPS", unlocks?.toString() ?: "—", "phone unlocks")
-                        VDiv(c)
-                        MetricCell(c, "DAY", day.label, "selected date")
+            Card(c) {
+                CardTotal(c, fmt(usage.minutes), "Total screen time in $title")
+                val bars = year.months.mapIndexed { i, inMonth ->
+                    val top = topApps.mapIndexed { rank, app ->
+                        (inMonth.apps.firstOrNull { it.packageName == app.packageName }?.minutes ?: 0L) to c.topAppColors[rank]
+                    }
+                    Bar(monthName(i, "LLL").take(1), "${monthName(i, "LLLL")}, ${fmt(inMonth.minutes)}",
+                        top + (inMonth.minutes - top.sumOf { it.first } to c.chartRest))
+                }
+                BarChart(c, bars, niceMinutes(bars.maxOf { it.total }), ::axisMinutes, selected = month ?: -1,
+                    onPick = { i -> if (bars[i].total > 0) pickedMonth = i.takeIf { it != month } })
+                Spacer(Modifier.height(10.dp))
+                TopApps(c, topApps, c.topAppColors, onOpenApp, onViewAll = { onOpenPeriod(title, usage) })
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+        item {
+            Card(c) {
+                DetailRow(c, "Share of $title on your phone",
+                    fmtShare(usage.millis, until - from) + if (end > now) " so far" else "")
+                // Days before the history starts count as phone-free above, so show the share without them too.
+                val start = history.firstDay
+                if (start != null && start > from && start < until) {
+                    Divider(c)
+                    DetailRow(c, "Counting from ${fmtDate(start)}", fmtShare(usage.millis, until - start))
+                }
+                val missing = days.count { it.coverage == Coverage.NONE && it.startMillis in from until end }
+                if (missing > 0) {
+                    Divider(c)
+                    DetailRow(c, "Not recorded", if (missing == 1) "1 day" else "$missing days")
+                }
+                Divider(c)
+                DetailRow(c, "Daily average", fmt(usage.dailyAverage))
+                if (month == null) {
+                    val busiest = year.months.indices.maxByOrNull { year.months[it].dailyAverage } ?: 0
+                    if (year.months[busiest].minutes > 0) {
+                        Divider(c)
+                        DetailRow(c, "Highest daily average",
+                            "${monthName(busiest, "LLLL")}, ${fmt(year.months[busiest].dailyAverage)}")
                     }
                 }
-                Spacer(Modifier.height(28.dp))
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.accentFaint)
-                    .border(1.dp, c.accentDim.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                    .clickable { expanded = true }.padding(vertical = 15.dp), contentAlignment = Alignment.Center) {
-                    Text("Expand day details →", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-                Spacer(Modifier.height(12.dp))
-                Text("See the apps that made up this day.", color = c.text3, fontSize = 11.sp,
-                    modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            }
+            val firstDay = history.firstDay
+            if (firstDay != null && year == history.years.first()) {
+                Text("Your history starts on ${fmtDate(firstDay)}. Averages only count days with usage.",
+                    color = c.text2, fontSize = 13.sp, lineHeight = 19.sp,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
             }
         }
     }
 }
 
+// ═══════════════════════════════════════════════════════════════
+// APP LIST
+// ═══════════════════════════════════════════════════════════════
+
+/** A total and the apps behind it, for a day, a month or a year. [apps] is null while loading. */
 @Composable
-fun ExpandedDayDetailScreen(
+fun AppListScreen(
     c: SchemeColors,
-    day: DaySummary,
+    title: String,
+    total: Long,
+    apps: List<DayAppUsage>?,
     onBack: () -> Unit,
     onOpenApp: (DayAppUsage) -> Unit
 ) {
-    var apps by remember { mutableStateOf<List<DayAppUsage>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    val ctx = LocalContext.current
-
-    BackHandler { onBack() }
-    LaunchedEffect(day.startMillis) {
-        apps = try { UsageHelper.getAppsForDay(ctx, day.startMillis) } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
-        loading = false
-    }
-
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item {
-            Column(Modifier.padding(horizontal = 28.dp, vertical = 52.dp)) {
-                Text("‹ Back", color = c.accent, fontSize = 13.sp, modifier = Modifier.clickable { onBack() })
-                Spacer(Modifier.height(28.dp))
-                Text(day.date, color = c.text, fontSize = 34.sp, fontWeight = FontWeight.Light)
-                Spacer(Modifier.height(5.dp))
-                Text(day.label.uppercase(), color = c.text3, fontSize = 10.sp, letterSpacing = 1.sp)
-                Spacer(Modifier.height(24.dp))
-                HLine(c)
-                Spacer(Modifier.height(22.dp))
-                Text(fmt(day.minutes), color = c.accent, fontSize = 54.sp, fontWeight = FontWeight.Light)
-                Text("screen time", color = c.text3, fontSize = 11.sp)
-                Spacer(Modifier.height(30.dp))
-                SectionLabel(c, "WHERE YOUR TIME WENT", "tap an app from Today for deeper session analytics")
-                Spacer(Modifier.height(10.dp))
-            }
-        }
-        if (loading) {
-            item { Text("Reading this day…", color = c.text3, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 28.dp)) }
-        } else if (apps.isEmpty()) {
-            item { Text("No app usage was recorded for this day.", color = c.text3, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 28.dp)) }
-        } else {
-            items(apps) { app ->
-                Column(Modifier.fillMaxWidth().clickable { onOpenApp(app) }.padding(horizontal = 28.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(app.label, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Light,
-                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(fmt(app.minutes), color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    Column(Modifier.fillMaxSize()) {
+        TitleBar(c, title, onBack)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+            item {
+                Card(c) {
+                    CardTotal(c, fmt(total), "Total screen time")
+                    when {
+                        apps == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = c.accent)
+                        }
+                        apps.isEmpty() -> Text("No app usage was recorded.", color = c.text2, fontSize = 15.sp,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp))
+                        else -> apps.forEachIndexed { i, app ->
+                            if (i > 0) Divider(c)
+                            AppRow(c, app) { onOpenApp(app) }
+                        }
                     }
-                    HLine(c)
+                    Spacer(Modifier.height(6.dp))
                 }
             }
         }
     }
 }
 
+@Composable
+private fun AppRow(c: SchemeColors, app: DayAppUsage, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        AppIcon(app.packageName, app.label, c, Modifier.size(38.dp))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(app.label, color = c.text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (app.opens > 0) Text(if (app.opens == 1) "Opened once" else "Opened ${app.opens} times",
+                color = c.text2, fontSize = 13.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(fmtTime(app.millis), color = c.text2, fontSize = 15.sp)
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// ONE APP
+// ═══════════════════════════════════════════════════════════════
+
+private enum class Period(val label: String, val caption: String, val days: Int) {
+    Day("Day", "", 1),
+    Week("Week", "Screen time in the last 7 days", 7),
+    Month("Month", "Screen time in the last 30 days", 30),
+    Year("Year", "Screen time in the last 365 days", 365),
+}
+
+/** Bars for the last [daily].size days, oldest first. A year is added up by month to stay readable. */
+private fun trendBars(daily: List<Long>, color: Color): List<Bar> {
+    fun dayAt(i: Int) = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, i - daily.lastIndex) }.time
+    if (daily.size > 31) {
+        val key = SimpleDateFormat("yyyy-MM", Locale.US)
+        val letter = SimpleDateFormat("MMM", Locale.getDefault())
+        val name = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+        return daily.indices.groupBy { key.format(dayAt(it)) }.values.map { inMonth ->
+            val date = dayAt(inMonth.first())
+            val total = inMonth.sumOf { daily[it] }
+            Bar(letter.format(date).take(1), "${name.format(date)}, ${fmt(total)}", listOf(total to color))
+        }
+    }
+    val letter = SimpleDateFormat("EEE", Locale.getDefault())
+    val name = SimpleDateFormat("EEEE d MMMM", Locale.getDefault())
+    return daily.mapIndexed { i, m ->
+        Bar(letter.format(dayAt(i)).take(1), "${name.format(dayAt(i))}, ${fmt(m)}", listOf(m to color))
+    }
+}
+
+/** One app. The Day tab and its details are about the day that starts at [dayStart]; [day] is null while it loads. */
 @Composable
 fun AppDetailScreen(
     c: SchemeColors,
-    app: AppUsage,
+    app: DayAppUsage,
+    dayStart: Long,
+    isToday: Boolean,
+    day: DayUsage?,
+    change: AppChange?,
+    timer: AppTimer?,
+    onTimerSaved: () -> Unit,
     onBack: () -> Unit
 ) {
     val ctx = LocalContext.current
-    var timeframe by remember { mutableStateOf(0) }
-    var trend by remember { mutableStateOf<List<Long>>(emptyList()) }
-    val timeframeLabels = listOf("Day", "Week", "Month", "Year")
-    val dayCounts = listOf(1, 7, 30, 365)
-    LaunchedEffect(timeframe, app.packageName) {
-        trend = try { UsageHelper.getAppUsageDays(ctx, app.packageName, dayCounts[timeframe]) } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
+    val onDay = day?.apps?.firstOrNull { it.packageName == app.packageName }
+    val visits = remember(day) {
+        day?.visits.orEmpty().filter { it.packageName == app.packageName && it.millis >= UsageHelper.SHORTEST_OPEN }
     }
-    val periodTotal = if (trend.isNotEmpty()) trend.sum() else when (timeframe) {
-        0 -> app.todayMinutes; 1 -> app.weekMinutes; 2 -> app.monthMinutes; else -> app.lifetimeMinutes
+    var period by rememberSaveable { mutableStateOf(if (onDay != null) Period.Day else Period.Week) }
+    var daily by remember(period, app.packageName) { mutableStateOf<List<Long>?>(null) }
+    var totals by remember(app.packageName) { mutableStateOf<AppTotals?>(null) }
+    LaunchedEffect(period, app.packageName) {
+        if (period != Period.Day) daily = try {
+            UsageHelper.getAppDays(ctx, app.packageName, period.days).map { it / 60_000 }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
     }
-    BackHandler {
-        onBack()
+    LaunchedEffect(app.packageName) {
+        totals = try { UsageHelper.getAppTotals(ctx, app.packageName) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
     }
+    var settingTimer by remember { mutableStateOf(false) }
+    val saveTimer = rememberSetTimer(onTimerSaved)
+    BackHandler { onBack() }
 
-    val peakHour = app.hourlyMinutes.indices.maxByOrNull {
-        app.hourlyMinutes[it]
-    } ?: 0
+    val dayName = if (isToday) "today" else "on ${fmtDate(dayStart)}"
+    val hours = remember(visits) { visits.byHour(dayStart) }
 
-    val focusScore = when {
-        app.shortSessionCount <= 3 && app.avgSessionMinutes >= 10 -> 90
-        app.shortSessionCount <= 6 -> 75
-        app.shortSessionCount <= 12 -> 55
-        else -> 30
-    }
-
-    val nightMinutes =
-        app.hourlyMinutes.slice(0..5).sum() +
-        app.hourlyMinutes.slice(22..23).sum()
-
-    LazyColumn(
-        Modifier
-            .fillMaxSize()
-            .background(c.bg),
-        contentPadding = PaddingValues(bottom = 32.dp)
-    ) {
-
-        item {
-
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 52.dp)
-            ) {
-
-                Text(
-                    "← Back",
-                    color = c.accent,
-                    fontSize = 13.sp,
-                    modifier = Modifier.clickable { onBack() }
-                )
-
-                Spacer(Modifier.height(24.dp))
-
-                Text(
-                    app.label,
-                    color = c.text,
-                    fontSize = 34.sp,
-                    fontWeight = FontWeight.Light
-                )
-
+    Column(Modifier.fillMaxSize()) {
+        TitleBar(c, app.label, onBack)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                PillTabs(c, Period.values().map { it.label }, period.ordinal) { period = Period.values()[it] }
                 Spacer(Modifier.height(4.dp))
+            }
 
-                Text(
-                    app.category,
-                    color = c.accentDim,
-                    fontSize = 13.sp
-                )
+            item {
+                Card(c) {
+                    if (period == Period.Day) {
+                        CardTotal(c, if (day == null) "" else fmtTime(onDay?.millis ?: 0L), "Screen time $dayName")
+                        HourChart(c, hours.map { listOf(it to c.accent) })
+                    } else {
+                        CardTotal(c, daily?.let { fmt(it.sum()) } ?: "", period.caption)
+                        val bars = trendBars(daily ?: List(period.days) { 0L }, c.accent)
+                        BarChart(c, bars, niceMinutes(bars.maxOfOrNull { it.total } ?: 0L), ::axisMinutes,
+                            axis = if (period != Period.Month) null else listOf(29, 22, 15, 7).map { ago ->
+                                SimpleDateFormat("d MMM", Locale.getDefault())
+                                    .format(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -ago) }.time)
+                            })
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
 
-                Spacer(Modifier.height(18.dp))
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.surface).padding(4.dp)) {
-                    timeframeLabels.forEachIndexed { index, label ->
-                        val active = timeframe == index
-                        Box(Modifier.weight(1f).clip(RoundedCornerShape(7.dp))
-                            .background(if (active) c.accentFaint else Color.Transparent)
-                            .clickable { timeframe = index }.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                            Text(label, color = if (active) c.accent else c.text3, fontSize = 10.sp,
-                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal)
+            item {
+                Spacer(Modifier.height(14.dp))
+                Card(c) {
+                    LinkRow(c, "App timer", if (timer == null) "Off" else "${fmt(timer.limitMinutes.toLong())} a day, " +
+                        timeLeft(timer).replaceFirstChar { it.lowercase() }) { settingTimer = true }
+                    if (change != null) {
+                        Divider(c)
+                        DetailRow(c, "Compared with last week", changeText(change))
+                    }
+                }
+            }
+
+            if (visits.isNotEmpty()) item {
+                val busiest = hours.indices.maxByOrNull { hours[it] } ?: 0
+                CardLabel(c, if (isToday) "Today" else fmtDate(dayStart))
+                Card(c) {
+                    DetailRow(c, "Opened", if (visits.size == 1) "Once" else "${visits.size} times")
+                    Divider(c)
+                    DetailRow(c, "Average visit", fmtTime(visits.sumOf { it.millis } / visits.size))
+                    Divider(c)
+                    DetailRow(c, "Longest visit", fmtTime(visits.maxOf { it.millis }))
+                    Divider(c)
+                    DetailRow(c, "Busiest hour", "${hourName(ctx, busiest)}, ${fmtTime(hours[busiest])}")
+                }
+            }
+            totals?.let { all ->
+                item {
+                    CardLabel(c, "All time")
+                    Card(c) {
+                        DetailRow(c, "This week", fmtTime(all.week))
+                        Divider(c)
+                        DetailRow(c, "This month", fmtTime(all.month))
+                        Divider(c)
+                        DetailRow(c, "Total", fmtTime(all.allTime))
+                        all.firstDay?.let {
+                            Divider(c)
+                            DetailRow(c, "First recorded", fmtDate(it))
                         }
+                        Divider(c)
+                        DetailRow(c, "Category", categoryOf(ctx, app.packageName).label)
                     }
                 }
-
-                Spacer(Modifier.height(24.dp))
-
-                HLine(c)
-
-                Spacer(Modifier.height(24.dp))
-
-                Text(
-                    fmt(periodTotal),
-                    color = c.accent,
-                    fontSize = 56.sp,
-                    fontWeight = FontWeight.Light
-                )
-
-                Text(
-                    timeframeLabels[timeframe].lowercase(),
-                    color = c.text3,
-                    fontSize = 11.sp
-                )
-
-                Spacer(Modifier.height(28.dp))
-            }
-        }
-
-        item {
-
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-
-                InsightCard(
-                    c,
-                    "Unlocks",
-                    "${app.unlockCount}×",
-                    "times opened",
-                    Modifier.weight(1f)
-                )
-
-                InsightCard(
-                    c,
-                    "Sessions",
-                    "${app.sessionCount}",
-                    "today",
-                    Modifier.weight(1f)
-                )
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-
-                InsightCard(
-                    c,
-                    "Average",
-                    fmt(app.avgSessionMinutes),
-                    "per session",
-                    Modifier.weight(1f)
-                )
-
-                InsightCard(
-                    c,
-                    "Longest",
-                    fmt(app.longestSessionMinutes),
-                    "single session",
-                    Modifier.weight(1f)
-                )
-            }
-
-            Spacer(Modifier.height(24.dp))
-        }
-
-        item {
-
-            Column(Modifier.padding(horizontal = 28.dp)) {
-
-                SectionLabel(
-                    c,
-                    if (timeframe == 0) "USAGE DISTRIBUTION" else "USAGE TREND",
-                    if (timeframe == 0) "hour-by-hour activity" else "daily activity across this ${timeframeLabels[timeframe].lowercase()}"
-                )
-
-                Spacer(Modifier.height(12.dp))
-
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.border, RoundedCornerShape(14.dp))
-                        .padding(14.dp)
-                ) {
-
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(100.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-
-                        val chartValues: List<Float> =
-                            if (timeframe == 0) {
-                            app.hourlyMinutes.map { it.toFloat() }
-                            } else {
-                            trend.map { it.toFloat() }
-                            }
-
-                        val maxHour = chartValues.maxOrNull()?.coerceAtLeast(1f) ?: 1f
-
-                        chartValues.forEach { minute ->
-
-                            val frac =
-                                (minute.toFloat() / maxHour).coerceIn(0.04f, 1f)
-
-                            val anim by animateFloatAsState(
-                                frac,
-                                tween(400, easing = EaseOutCubic)
-                            )
-
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(anim)
-                                    .clip(
-                                        RoundedCornerShape(
-                                            topStart = 2.dp,
-                                            topEnd = 2.dp
-                                        )
-                                    )
-                                    .background(
-                                        if (minute > 0)
-                                            c.accent
-                                        else
-                                            c.border2
-                                    )
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(24.dp))
-            }
-        }
-
-        item {
-
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.surface)
-                    .border(1.dp, c.border, RoundedCornerShape(12.dp))
-                    .padding(vertical = 18.dp)
-            ) {
-
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-
-                    MetricCell(
-                        c,
-                        "PEAK",
-                        "${peakHour}:00",
-                        "${app.hourlyMinutes[peakHour]}m"
-                    )
-
-                    VDiv(c)
-
-                    MetricCell(
-                        c,
-                        "FOCUS",
-                        "$focusScore",
-                        "quality score"
-                    )
-
-                    VDiv(c)
-
-                    MetricCell(
-                        c,
-                        "NIGHT",
-                        fmt(nightMinutes.toLong()),
-                        "late usage"
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(24.dp))
-        }
-
-        item {
-
-            Column(Modifier.padding(horizontal = 28.dp)) {
-
-                SectionLabel(
-                    c,
-                    "TOTALS",
-                    "all recorded history"
-                )
-
-                Spacer(Modifier.height(12.dp))
-
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.border, RoundedCornerShape(12.dp))
-                        .padding(18.dp)
-                ) {
-
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(18.dp)
-                    ) {
-
-                        DetailRow(c, "Today", fmt(app.todayMinutes))
-                        DetailRow(c, "This week", fmt(app.weekMinutes))
-                        DetailRow(c, "This month", fmt(app.monthMinutes))
-                        DetailRow(c, "Lifetime", fmt(app.lifetimeMinutes))
-                        DetailRow(c, "First recorded", fmtDate(app.firstSeen))
-                        DetailRow(c, "Short sessions", "${app.shortSessionCount}")
-                    }
-                }
-
-                Spacer(Modifier.height(28.dp))
             }
         }
     }
+    if (settingTimer) TimerDialog(c, app.label, timer?.limitMinutes ?: 0, onDismiss = { settingTimer = false }) { minutes ->
+        settingTimer = false
+        saveTimer(app.packageName, app.label, minutes)
+    }
 }
 
+// ═══════════════════════════════════════════════════════════════
+// SETTINGS
+// ═══════════════════════════════════════════════════════════════
+
 @Composable
-fun DetailRow(
+fun SettingsScreen(
     c: SchemeColors,
-    label: String,
-    value: String
+    current: ColorScheme,
+    onPick: (ColorScheme) -> Unit,
+    onOpenUpdate: () -> Unit,
+    onOpenCounted: () -> Unit,
+    onOpenRecording: () -> Unit,
+    onRestored: () -> Unit,
+    recording: Recording.Status?,
+    channel: Channel = Updater.channel
 ) {
-
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-
-        Text(
-            label,
-            color = c.text3,
-            fontSize = 12.sp
-        )
-
-        Text(
-            value,
-            color = c.text,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium
-        )
-    }
-}
-// ═══════════════════════════════════════════════════════════════
-// THEME TAB
-// ═══════════════════════════════════════════════════════════════
-
-@Composable
-fun SettingsTab(c: SchemeColors, current: ColorScheme, onPick: (ColorScheme) -> Unit) {
-    val schemes = listOf(
-        ColorScheme.TAN    to "Dark warm brown with gold-tan accent. The default Serein look.",
-        ColorScheme.PAPER  to "Warm off-white with dark ink. Great for daytime reading.",
-        ColorScheme.SLATE  to "Deep cool dark with a blue accent. Clean and analytical.",
-        ColorScheme.FOREST to "Very dark green with sage accent. Calm and earthy.",
-    )
-
-    LazyColumn(Modifier.fillMaxSize(), contentPadding=PaddingValues(bottom=32.dp)) {
-        item {
-            // Theme tab has no refresh — no data to reload
-            Column(Modifier.fillMaxWidth().padding(start=28.dp, end=28.dp, top=52.dp, bottom=0.dp)) {
-                Row(verticalAlignment=                    Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.size(20.dp).clip(RoundedCornerShape(6.dp))
-                        .background(c.accentFaint), contentAlignment=Alignment.Center) {
-                        Text("S", color=c.accent, fontSize=10.sp, fontWeight=FontWeight.Medium)
-                    }
-                    Text("SEREIN", color=c.accent, fontSize=9.sp,
-                        letterSpacing=3.sp, fontWeight=FontWeight.SemiBold)
-                }
-                Spacer(Modifier.height(12.dp))
-                Text("Settings", color=c.text, fontSize=26.sp, fontWeight=FontWeight.Thin)
-                Text("make Serein feel like yours", color=c.text3, fontSize=11.sp)
-                Spacer(Modifier.height(16.dp))
-                HLine(c)
-            }
-            Spacer(Modifier.height(20.dp))
-        }
-        item {
-            Column(Modifier.padding(horizontal=28.dp)) {
-                Text("APPEARANCE", color=c.text3, fontSize=9.sp, letterSpacing=1.5.sp)
-                Spacer(Modifier.height(6.dp))
-                Text("Choose a color scheme. It applies instantly and persists across restarts.",
-                    color=c.text3, fontSize=12.sp, lineHeight=18.sp)
-                Spacer(Modifier.height(24.dp))
-            }
-        }
-        items(schemes) { (scheme, desc) ->
-            val sc     = scheme.colors()
-            val active = scheme == current
-            Box(Modifier.fillMaxWidth().padding(horizontal=28.dp, vertical=6.dp)) {
-                Box(Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(sc.bg)
-                    .border(2.dp, if(active) sc.accent else sc.border, RoundedCornerShape(14.dp))
-                    .clickable { onPick(scheme) }
-                    .padding(16.dp)) {
-                    Column {
-                        Row(Modifier.fillMaxWidth(),
-                            Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            Row(verticalAlignment=Alignment.CenterVertically,
-                                horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                                Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp))
-                                    .background(sc.accentFaint)
-                                    .border(1.dp,sc.accentDim.copy(alpha=0.4f),
-                                        RoundedCornerShape(9.dp)),
-                                    contentAlignment=Alignment.Center) {
-                                    Text("S", color=sc.accent, fontSize=15.sp,
-                                        fontWeight=FontWeight.Thin)
-                                }
-                                Column {
-                                    Text(scheme.label, color=sc.text,
-                                        fontSize=14.sp, fontWeight=FontWeight.Light)
-                                    Text(if(active) "Active" else "Tap to apply",
-                                        color=sc.accentDim, fontSize=10.sp)
-                                }
-                            }
-                            if (active) Box(Modifier.size(8.dp)
-                                .clip(RoundedCornerShape(4.dp)).background(sc.accent))
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Row(Modifier.fillMaxWidth().height(28.dp),
-                            horizontalArrangement=Arrangement.spacedBy(4.dp),
-                            verticalAlignment=Alignment.Bottom) {
-                            listOf(0.4f,0.65f,0.5f,0.85f,0.3f,0.7f,1f).forEach { h ->
-                                Box(Modifier.weight(1f).fillMaxHeight(h)
-                                    .clip(RoundedCornerShape(topStart=2.dp,topEnd=2.dp))
-                                    .background(if(h==1f) sc.accent else sc.barNormal))
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Text(desc, color=sc.text3, fontSize=11.sp, lineHeight=16.sp)
+    val ctx = LocalContext.current
+    Column(Modifier.fillMaxSize()) {
+        TitleBar(c, "Settings")
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                CardLabel(c, "Theme")
+                Card(c) {
+                    ColorScheme.values().forEachIndexed { i, scheme ->
+                        if (i > 0) Divider(c)
+                        ThemeRow(c, scheme, scheme == current) { onPick(scheme) }
                     }
                 }
             }
-        }
-        item {
-            Column(Modifier.padding(horizontal=28.dp, vertical=22.dp)) {
-                SectionLabel(c, "PRIVACY", "your screen time stays on this device")
-                Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.surface)
-                    .border(1.dp, c.border, RoundedCornerShape(14.dp)).padding(16.dp)) {
-                    Column {
-                        Text("Local by design", color=c.text, fontSize=14.sp, fontWeight=FontWeight.Light)
-                        Spacer(Modifier.height(5.dp))
-                        Text("Serein reads Android usage access only to build your personal analytics. No account, cloud sync, or tracking.",
-                            color=c.text3, fontSize=11.sp, lineHeight=17.sp)
-                    }
+            item {
+                CardLabel(c, "Screen time")
+                Card(c) {
+                    LinkRow(c, "Apps that count", onClick = onOpenCounted)
+                    Divider(c)
+                    LinkRow(c, "Recording", when {
+                        recording == null -> null
+                        recording.stalled -> "Stopped in the background"
+                        else -> recording.lastRecorded?.let { "Last recorded ${fmtMoment(ctx, it).replaceFirstChar { ch -> ch.lowercase() }}" }
+                    }, onClick = onOpenRecording)
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            item {
+                CardLabel(c, "Backup")
+                BackupCard(c, onRestored)
+            }
+            item {
+                CardLabel(c, "About")
+                AboutCard(c, channel, onOpenUpdate)
+            }
         }
     }
 }
 
-// ═══════════════════════════════════════════════════════════════
-// SHARED COMPONENTS
-// ═══════════════════════════════════════════════════════════════
-
 @Composable
-fun BottomInsightCell(c: SchemeColors, value: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, color = c.text2, fontSize = 11.sp, fontWeight = FontWeight.Light)
-        Text(label, color = c.text3, fontSize = 8.sp)
-    }
-}
-
-@Composable
-fun HLine(c: SchemeColors) =
-    Box(Modifier.fillMaxWidth().height(1.dp).background(c.border))
-
-@Composable
-fun VDiv(c: SchemeColors) =
-    Box(Modifier.width(1.dp).height(36.dp).background(c.border))
-
-@Composable
-fun SectionLabel(c: SchemeColors, title: String, sub: String) {
-    Text(title, color=c.text3, fontSize=10.sp,
-        letterSpacing=1.5.sp, fontWeight=FontWeight.Medium)
-    if (sub.isNotEmpty()) {
-        Spacer(Modifier.height(2.dp))
-        Text(sub, color=c.text3.copy(alpha=0.7f), fontSize=10.sp)
-    }
-}
-
-@Composable
-fun MetricCell(c: SchemeColors, label: String, value: String, sub: String) {
-    Column(horizontalAlignment=Alignment.CenterHorizontally) {
-        Text(label, color=c.text3, fontSize=8.sp, letterSpacing=1.sp)
-        Spacer(Modifier.height(4.dp))
-        Text(value, color=c.text, fontSize=18.sp, fontWeight=FontWeight.Light)
-        Text(sub, color=c.text3, fontSize=9.sp)
-    }
-}
-
-@Composable
-fun InsightCard(c: SchemeColors, label: String, value: String, sub: String,
-                modifier: Modifier = Modifier) {
-    Column(modifier
-        .clip(RoundedCornerShape(10.dp))
-        .background(c.surface)
-        .border(1.dp, c.border, RoundedCornerShape(10.dp))
-        .padding(horizontal=14.dp, vertical=12.dp)) {
-        Text(label.uppercase(), color=c.text3, fontSize=9.sp, letterSpacing=1.sp)
-        Spacer(Modifier.height(5.dp))
-        Text(value, color=c.accent, fontSize=20.sp, fontWeight=FontWeight.Light)
-        Text(sub, color=c.text3, fontSize=9.sp)
-    }
-}
-@Composable
-fun ScreenHeader(
-    c: SchemeColors,
-    title: String,
-    subtitle: String,
-    onRefresh: () -> Unit
-) {
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 28.dp, vertical = 52.dp)
-    ) {
-
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
-        ) {
-
-            Column {
-
-                Text(
-                    title,
-                    color = c.text,
-                    fontSize = 34.sp,
-                    fontWeight = FontWeight.Light
-                )
-
-                Spacer(Modifier.height(4.dp))
-
-                Text(
-                    subtitle,
-                    color = c.text3,
-                    fontSize = 11.sp,
-                    letterSpacing = 1.sp
-                )
-            }
-
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(c.surface)
-                    .border(
-                        1.dp,
-                        c.border,
-                        RoundedCornerShape(8.dp)
-                    )
-                    .clickable { onRefresh() }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-
-                Text(
-                    "Refresh",
-                    color = c.accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+private fun ThemeRow(c: SchemeColors, scheme: ColorScheme, selected: Boolean, onClick: () -> Unit) {
+    val preview = scheme.colors()
+    Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = onClick)
+        .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected, onClick = null,
+            colors = RadioButtonDefaults.colors(selectedColor = c.accent, unselectedColor = c.text2))
+        Spacer(Modifier.width(16.dp))
+        Text(scheme.label, color = c.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        Row(Modifier.clip(CircleShape).border(1.dp, c.divider, CircleShape)) {
+            listOf(preview.bg, preview.accent).forEach { Box(Modifier.size(20.dp, 24.dp).background(it)) }
         }
     }
 }

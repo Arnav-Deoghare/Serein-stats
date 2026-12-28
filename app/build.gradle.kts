@@ -28,6 +28,15 @@ android {
         targetSdk = 34
         versionCode = 2
         versionName = "1.0.0"
+        // versionName is the base version; it only changes when you edit it. GitHub Actions builds
+        // (see .github/workflows/release.yml) add a timestamp: 1.0.0-202612121200 for stable
+        // releases from main, 1.0.0-dev.202612121130 for test builds from develop, and a
+        // time-based versionCode so each one installs over the last. Local builds keep these values.
+        (project.findProperty("sereinVersionName") as String?)?.let { versionName = it }
+        (project.findProperty("sereinVersionCode") as String?)?.toIntOrNull()?.let { versionCode = it }
+
+        // GitHub repository whose Releases "Check for updates" looks at, as "owner/repo" (must be public).
+        buildConfigField("String", "UPDATE_REPO", "\"Arnav-Deoghare/Serein-stats\"")
     }
 
     signingConfigs {
@@ -46,7 +55,10 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }
 
     compileOptions {
@@ -54,6 +66,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+
+    // The database and widget tests run on the computer, in Robolectric's copy of Android.
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Robolectric needs this to open files on Java 17 and newer.
+        unitTests.all { it.jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED") }
+    }
 }
 
 dependencies {
@@ -68,4 +87,8 @@ dependencies {
     implementation(libs.appcompat)
     implementation(libs.work.runtime.ktx)
     ksp(libs.room.compiler)
-}
+
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+}

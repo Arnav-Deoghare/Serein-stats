@@ -6,10 +6,22 @@
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions"/>
 
-    <!-- Receive broadcasts from Zen Launcher -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission"/>
+
+    <!-- App timers: a warning when a daily limit is close or reached (see worker/Timers.kt) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32"/>
+
+    <!-- Lets Settings > Recording ask Android not to stop Serein in the background (see data/Recording.kt) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+
+    <!-- Only for finding and downloading updates (see update/Updater.kt) -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 
     <application
         android:label="Serein"
@@ -26,15 +38,14 @@
             android:name=".ui.MainActivity"
             android:exported="true"/>
 
-        <!-- One alias per color scheme; exactly one is enabled at a time
-             (switched in Kotlin via PackageManager.setComponentEnabledSetting
-             whenever the user picks a different scheme). TAN starts enabled
-             here to match the app's own default scheme on first install. -->
+        <!-- Exactly one alias is enabled at a time. LauncherTan is the one on
+             everyone's home screen and carries the standard navy icon. Keep its
+             name: renaming it removes the shortcut from the home screen. -->
         <activity-alias
             android:name=".LauncherTan"
             android:targetActivity=".ui.MainActivity"
-            android:icon="@mipmap/ic_launcher_tan"
-            android:roundIcon="@mipmap/ic_launcher_tan_round"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:exported="true"
             android:enabled="true">
             <intent-filter>
@@ -90,6 +101,40 @@
                 <action android:name="com.zen.launcher.LIMIT_UPDATE"/>
             </intent-filter>
         </receiver>
+
+        <!-- Checks app timers, and starts again after a restart or an update of Serein -->
+        <receiver
+            android:name=".worker.TimerReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+
+        <!-- Today's screen time on the home screen -->
+        <receiver
+            android:name=".widget.TodayWidget"
+            android:exported="false"
+            android:label="Screen time today">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_today"/>
+        </receiver>
+
+        <!-- Hands a downloaded update to Android's installer -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"/>
+        </provider>
 
     </application>
 </manifest>
