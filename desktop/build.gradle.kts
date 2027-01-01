@@ -22,13 +22,21 @@ java {
 }
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 
+// Serein's look, which the Android app compiles too.
+sourceSets.main {
+    kotlin.srcDir("../shared/kotlin")
+    resources.srcDir("../shared/res")
+}
+
 compose.desktop {
     application {
         mainClass = "com.serein.desktop.MainKt"
         // Serein sits in the tray all day, so it keeps its memory small and hands back what it doesn't use.
-        jvmArgs("-Xmx192m", "-XX:+UseSerialGC", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20")
+        jvmArgs("-Xmx192m", "-XX:+UseSerialGC", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20",
+            // The widget and the tray are drawn without the graphics card, whose driver would take more memory than all of Serein.
+            "-Dsun.java2d.d3d=false")
         nativeDistributions {
-            targetFormats(TargetFormat.Msi)
+            targetFormats(TargetFormat.Msi, TargetFormat.Dmg)
             packageName = "Serein"
             packageVersion = "1.0.0"
             description = "Serein"
@@ -36,6 +44,13 @@ compose.desktop {
             // Without jdk.accessibility, Serein can't start on a computer where Java is set up for screen readers.
             modules("java.sql", "jdk.unsupported", "jdk.accessibility")
             windows { iconFile.set(project.file("src/main/icons/serein.ico")) }
+            macOS {
+                iconFile.set(project.file("src/main/icons/serein.icns"))
+                bundleID = "com.serein.desktop"
+                // No Dock icon, only the one in the menu bar. And macOS must not slow Serein down
+                // while its window is closed, because then it would miss time.
+                infoPlist { extraKeysRawXml = "<key>LSUIElement</key><true/><key>NSAppSleepDisabled</key><true/>" }
+            }
         }
     }
 }

@@ -65,6 +65,16 @@ class RecordingTest : HistoryTest() {
         assertEquals(Coverage.FULL, day(2).coverage)
     }
 
+    @Test fun `yesterday up to this time leaves out what came later`() = runBlocking {
+        dao.addApp(AppRecord(1, "a.mail", "Mail"))
+        save(visit(1, 2, 9, 10), visit(1, 1, 9, 10), visit(1, 1, 11, 20), visit(1, 1, 18, 30))
+        // Halfway through the second visit.
+        assertEquals(20 * MINUTE, UsageHelper.getYesterdayByNow(ctx, at(0, 11, 10)))
+        assertNull(UsageHelper.getYesterdayByNow(ctx, at(1, 11)))
+        dao.addGaps(listOf(Gap(at(1, 13), at(1, 15))))
+        assertNull(UsageHelper.getYesterdayByNow(ctx, at(0, 11, 10)))
+    }
+
     @Test fun `stalled after two days without a background run`() {
         val day = 86_400_000L
         Recording.startWatching(ctx, now = 10 * day)

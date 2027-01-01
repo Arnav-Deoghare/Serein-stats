@@ -1,6 +1,15 @@
 package com.serein.desktop.data
 
+import com.serein.devices.COMPUTER_BACKUP
+import com.serein.devices.DeviceKind
+import com.serein.devices.PHONE_BACKUP
+import com.serein.devices.countedCsv
+import com.serein.devices.csvCell
+import com.serein.devices.csvQuote
+import com.serein.devices.csvSplit
+import com.serein.devices.deviceCsv
 import java.io.BufferedReader
+import com.serein.desktop.onMac
 import java.io.InputStream
 import java.io.OutputStream
 import java.time.LocalDate
@@ -17,11 +26,10 @@ class BackupException(message: String) : Exception(message)
  * Two more files have the time per website. Restoring adds to what is already saved, and never makes anything smaller.
  */
 object Backup {
-    private const val TITLE = "Serein computer backup"
     private const val FORMAT = 1
 
     /** Returns how many visits were written. */
-    fun write(store: Store, sites: Store, out: OutputStream): Int = store.transaction { sites.transaction {
+    fun write(store: Store, sites: Store, out: OutputStream, mac: Boolean = onMac): Int = store.transaction { sites.transaction {
         ZipOutputStream(out.buffered()).use { zip ->
             val writer = zip.bufferedWriter()
             fun file(name: String, lines: Sequence<String>) {
@@ -35,23 +43,33 @@ object Backup {
             }
             val visits = visitsIn(store)
             val siteVisits = visitsIn(sites)
-            file("serein.txt", sequenceOf(TITLE, "$FORMAT"))
+            file("serein.txt", sequenceOf(COMPUTER_BACKUP, "$FORMAT", if (mac) "mac" else "windows"))
+            file("device.csv", deviceCsv(computerName(), DeviceKind.COMPUTER, System.currentTimeMillis()))
             file("apps.csv", sequenceOf("id,package,name,counted") +
-                store.apps().asSequence().map { "${it.key},${cell(it.id)},${quote(it.label)},${it.counted ?: ""}" })
+                store.apps().asSequence().map { "${it.key},${csvCell(it.id)},${csvQuote(it.label)},${it.counted ?: ""}" })
+            file("counted.csv", countedCsv(store.apps().map { it.id to it.counts }))
             file("visits.csv", sequenceOf("app_id,started_at,ended_at,on_screen_ms") + visits)
             file("unlocks.csv", sequenceOf("at") + store.query("SELECT at FROM unlocks ORDER BY at") { "${it.getLong(1)}" })
             file("older_days.csv", sequenceOf("date,package,name,minutes") +
                 store.query("SELECT date, packageName, appLabel, durationMinutes FROM daily_usage ORDER BY date, packageName") {
-                    "${it.getString(1)},${cell(it.getString(2))},${quote(it.getString(3))},${it.getLong(4)}"
+                    "${it.getString(1)},${csvCell(it.getString(2))},${csvQuote(it.getString(3))},${it.getLong(4)}"
+                })
+            // Categories, limits and checks can't be set on a computer yet, but its history has a place for them.
+            file("checks.csv", sequenceOf("at") + store.query("SELECT at FROM checks ORDER BY at") { "${it.getLong(1)}" })
+            file("categories.csv", sequenceOf("package,category") +
+                store.query("SELECT packageName, category FROM apps WHERE category IS NOT NULL ORDER BY id") { "${csvCell(it.getString(1))},${it.getString(2)}" })
+            file("limits.csv", sequenceOf("package_or_group,from,minutes_a_day") +
+                store.query("SELECT target, fromDay, minutes FROM limits ORDER BY fromDay, target") {
+                    "${csvCell(it.getString(1))},${LocalDate.ofEpochDay(it.getLong(2))},${it.getInt(3)}"
                 })
             file("gaps.csv", sequenceOf("started_at,ended_at") +
                 store.query("SELECT startedAt, endedAt FROM gaps ORDER BY startedAt") { "${it.getLong(1)},${it.getLong(2)}" })
             file("timers.csv", sequenceOf("package,name,minutes_a_day") +
-                store.query("SELECT packageName, appLabel, dailyLimitMinutes FROM app_limits WHERE dailyLimitMinutes > 0") {
-                    "${cell(it.getString(1))},${quote(it.getString(2))},${it.getInt(3)}"
+                store.query("SELECT target, COALESCE(label, target), minutes FROM limits l LEFT JOIN apps ON packageName = target WHERE minutes > 0 AND target NOT LIKE '@%' AND fromDay = (SELECT MAX(fromDay) FROM limits WHERE target = l.target)") {
+                    "${csvCell(it.getString(1))},${csvQuote(it.getString(2))},${it.getInt(3)}"
                 })
             file("sites.csv", sequenceOf("id,browser_and_site,name") +
-                sites.apps().asSequence().map { "${it.key},${cell(it.id)},${quote(it.label)}" })
+                sites.apps().asSequence().map { "${it.key},${csvCell(it.id)},${csvQuote(it.label)}" })
             file("site_visits.csv", sequenceOf("site_id,started_at,ended_at,on_screen_ms") + siteVisits)
             // Written last, so a backup that was cut short can be told apart.
             file("end.txt", sequenceOf("${visits.size}", "${siteVisits.size}"))
@@ -60,7 +78,7 @@ object Backup {
     } }
 
     /** Adds the backup to the saved history. A file that turns out to be damaged changes nothing. */
-    fun restore(store: Store, sites: Store, input: InputStream): Int = try {
+    fun restore(store: Store, sites: Store, input: InputStream, mac: Boolean = onMac): Int = try {
         store.transaction { sites.transaction {
             val keys = mutableMapOf<Long, Long>()   // key in the backup to key here
             val siteKeys = mutableMapOf<Long, Long>()
@@ -75,9 +93,12 @@ object Backup {
                     val reader = zip.bufferedReader()
                     if (entry.name == "serein.txt") {
                         val title = reader.readLine()
-                        if (title == "Serein backup") throw BackupException("This backup is from your phone. This computer keeps its own history, so it can't be restored here.")
-                        if (title != TITLE) break
+                        if (title == PHONE_BACKUP) throw BackupException("This backup is from your phone. This computer keeps its own history, so it can't be restored here. You can add it under Home > All devices.")
+                        if (title != COMPUTER_BACKUP) break
                         if (reader.readLine().toInt() > FORMAT) throw BackupException("This backup is from a newer version of Serein. Update Serein first.")
+                        // Backups from before Serein for Mac have no third line.
+                        val fromMac = reader.readLine() == "mac"
+                        if (fromMac != mac) throw BackupException("This backup is from a ${if (fromMac) "Mac" else "Windows PC"}, so it can't be restored here. You can add it under Home > All devices.")
                         recognised = true
                         continue
                     }
@@ -94,10 +115,25 @@ object Backup {
                             require(end > start)
                             store.run("INSERT OR IGNORE INTO gaps (startedAt, endedAt) VALUES (?, ?)", start, end)
                         }
-                        // A timer that is already set here stays as it is.
+                        "checks.csv" -> reader.rows(1) { store.run("INSERT OR IGNORE INTO checks (at) VALUES (?)", it[0].toLong()) }
+                        // What was chosen here stays as it is, and so does a limit that is already set.
+                        "categories.csv" -> reader.rows(2) {
+                            store.run("UPDATE apps SET category = ? WHERE packageName = ? AND category IS NULL", it[1], it[0])
+                        }
+                        "limits.csv" -> {
+                            val first = store.query("SELECT target, MIN(fromDay) FROM limits GROUP BY target") { it.getString(1) to it.getLong(2) }.toMap()
+                            reader.rows(3) { (target, from, minutes) ->
+                                val day = LocalDate.parse(from).toEpochDay()
+                                require(minutes.toInt() in 0..1439)
+                                if (day < (first[target] ?: Long.MAX_VALUE)) store.run("INSERT OR REPLACE INTO limits (target, fromDay, minutes) VALUES (?, ?, ?)", target, day, minutes.toInt())
+                            }
+                        }
+                        // From before limits.csv. Without the day they were set, they apply from today on.
                         "timers.csv" -> reader.rows(3) {
-                            store.run("INSERT OR IGNORE INTO app_limits (packageName, appLabel, dailyLimitMinutes) VALUES (?, ?, ?)",
-                                it[0], it[1], it[2].toInt().also { m -> require(m in 1..1439) })
+                            require(it[2].toInt() in 1..1439)
+                            store.run("INSERT OR IGNORE INTO apps (packageName, label) VALUES (?, ?)", it[0], it[1])
+                            store.run("INSERT INTO limits (target, fromDay, minutes) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM limits WHERE target = ?)",
+                                it[0], store.today(), it[2].toInt(), it[0])
                         }
                         "end.txt" -> {
                             expected = reader.readLine().toInt()
@@ -139,33 +175,9 @@ object Backup {
 
     // ── CSV ───────────────────────────────────────────────────
 
-    private fun quote(text: String) = "\"" + text.replace(Regex("[\\r\\n]+"), " ").replace("\"", "\"\"") + "\""
-
-    /** Quoted only when it has to be. A phone's package name never does, but a program's file name can have a comma. */
-    private fun cell(text: String) = if (text.any { it in ",\"\r\n" }) quote(text) else text
-
     /** Skips the header, then hands over each row. */
     private fun BufferedReader.rows(columns: Int, use: (List<String>) -> Unit) {
         readLine()
-        while (true) use(split(readLine() ?: break).also { require(it.size == columns) })
-    }
-
-    private fun split(line: String): List<String> {
-        if ('"' !in line) return line.split(',')
-        val cells = mutableListOf<String>()
-        val cell = StringBuilder()
-        var quoted = false
-        var i = 0
-        while (i < line.length) {
-            val ch = line[i]
-            when {
-                ch == '"' && quoted && line.getOrNull(i + 1) == '"' -> { cell.append('"'); i++ }
-                ch == '"' -> quoted = !quoted
-                ch == ',' && !quoted -> { cells += cell.toString(); cell.clear() }
-                else -> cell.append(ch)
-            }
-            i++
-        }
-        return cells + cell.toString()
+        while (true) use(csvSplit(readLine() ?: break).also { require(it.size == columns) })
     }
 }

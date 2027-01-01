@@ -7,9 +7,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 // How usage is stored:
 //   visits      every stretch of time an app was on screen, to the millisecond. Never deleted.
 //   day_totals  the same time added up per app and day, so long ranges stay fast. Can be rebuilt.
+//   checks      times the display was looked at without unlocking the phone.
+//   limits      every daily limit, with the day it started to apply.
 //   gaps        stretches that were lost because Android deleted its log before Serein read it.
 //   daily_usage whole-minute days saved by older versions, for days that have no visits.
-// Which apps count is decided when reading, so changing it also changes past days.
+// Which apps count, and an app's category, are decided when reading, so changing them also changes past days.
 
 // ── Entities ──────────────────────────────────────────────────
 
@@ -19,7 +21,9 @@ data class AppRecord(
     val packageName: String,
     val label: String,
     /** Set when someone chose whether this app counts; null follows the default rule. */
-    val counted: Boolean? = null
+    val counted: Boolean? = null,
+    /** The name of the Category someone chose; null follows the app itself. */
+    val category: String? = null
 )
 
 /** A visit never crosses midnight: one that does is stored as two. */
@@ -47,9 +51,13 @@ data class DayTotal(
 @Entity(tableName = "unlocks")
 data class Unlock(@PrimaryKey val at: Long)
 
-/** Where the next read of Android's event log starts, and when the last one was. */
+/** The display came on and went off again without the phone being unlocked or an app being used. */
+@Entity(tableName = "checks")
+data class ScreenCheck(@PrimaryKey val at: Long)
+
+/** Where the next read of Android's event log starts, and when the last one was. [checksFrom] is since when checks are recorded. */
 @Entity(tableName = "sync_state")
-data class SyncState(@PrimaryKey val id: Int = 1, val readFrom: Long, val readAt: Long? = null)
+data class SyncState(@PrimaryKey val id: Int = 1, val readFrom: Long, val readAt: Long? = null, val checksFrom: Long? = null)
 
 /** A stretch of time that Serein couldn't record. */
 @Entity(tableName = "gaps")
@@ -65,12 +73,24 @@ data class DailyUsage(
     val recordedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "app_limits")
-data class AppLimit(
-    @PrimaryKey val packageName: String,
-    val appLabel: String,
-    val dailyLimitMinutes: Int   // 0 = no limit
+/**
+ * A daily limit that applies from [fromDay] until the next one for the same [target]. [minutes] is 0 from
+ * the day a limit was removed. Earlier limits are kept, so a past day is held to the limit it had.
+ */
+@Entity(tableName = "limits", primaryKeys = ["target", "fromDay"])
+data class Limit(
+    /** An app's package name, or one of the names in [LimitTarget]. */
+    val target: String,
+    val fromDay: Long,         // days since 1970-01-01, local calendar
+    val minutes: Int
 )
+
+/** What a limit can be for besides an app. No package name has an @ in it. */
+object LimitTarget {
+    const val TOTAL = "@total"
+    fun of(category: Category) = "@" + category.name
+    fun categoryOf(target: String): Category? = if (target.startsWith("@")) Category.named(target.drop(1)) else null
+}
 
 // ── DAO ────────────────────────────────────────────────────────
 
@@ -93,6 +113,9 @@ interface UsageDao {
     @Query("UPDATE apps SET counted = :counted WHERE id = :id")
     suspend fun setCounted(id: Long, counted: Boolean?)
 
+    @Query("UPDATE apps SET category = :category WHERE id = :id")
+    suspend fun setCategory(id: Long, category: String?)
+
     // Visits
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addVisits(visits: List<Visit>): List<Long>
@@ -112,6 +135,9 @@ interface UsageDao {
     /** The next page after the visit ([startedAt], [appId]), so any number can be read a page at a time. */
     @Query("SELECT * FROM visits WHERE startedAt > :startedAt OR (startedAt = :startedAt AND appId > :appId) ORDER BY startedAt, appId LIMIT :limit")
     suspend fun visitsAfter(startedAt: Long, appId: Long, limit: Int): List<Visit>
+
+    @Query("SELECT startedAt FROM visits WHERE startedAt BETWEEN :from AND :to")
+    suspend fun startsBetween(from: Long, to: Long): List<Long>
 
     @Query("SELECT MIN(startedAt) FROM visits")
     suspend fun firstVisit(): Long?
@@ -135,6 +161,9 @@ interface UsageDao {
     @Query("SELECT * FROM day_totals WHERE day = :day AND appId NOT IN (:hidden) AND millis > 0 ORDER BY millis DESC")
     suspend fun totalsOn(day: Long, hidden: List<Long>): List<DayTotal>
 
+    @Query("SELECT * FROM day_totals WHERE day >= :first")
+    suspend fun totalsFrom(first: Long): List<DayTotal>
+
     @Query("SELECT day, millis FROM day_totals WHERE appId = :appId AND day >= :first ORDER BY day")
     suspend fun appTotalsFrom(appId: Long, first: Long): List<DaySum>
 
@@ -157,6 +186,25 @@ interface UsageDao {
     @Query("SELECT at FROM unlocks WHERE at > :after ORDER BY at LIMIT :limit")
     suspend fun unlocksAfter(after: Long, limit: Int): List<Long>
 
+    @Query("SELECT at FROM unlocks WHERE at >= :from AND at < :to ORDER BY at")
+    suspend fun unlocksBetween(from: Long, to: Long): List<Long>
+
+    // Checks
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addChecks(checks: List<ScreenCheck>)
+
+    @Query("DELETE FROM checks WHERE at >= :from")
+    suspend fun deleteChecksFrom(from: Long)
+
+    @Query("SELECT COUNT(*) FROM checks WHERE at >= :from AND at < :to")
+    suspend fun countChecks(from: Long, to: Long): Int
+
+    @Query("SELECT MIN(at) FROM checks")
+    suspend fun firstCheck(): Long?
+
+    @Query("SELECT at FROM checks WHERE at > :after ORDER BY at LIMIT :limit")
+    suspend fun checksAfter(after: Long, limit: Int): List<Long>
+
     // Sync
     @Query("SELECT * FROM sync_state WHERE id = 1")
     suspend fun syncState(): SyncState?
@@ -176,17 +224,12 @@ interface UsageDao {
     suspend fun hasVisits(from: Long, to: Long): Boolean
 
     // Timers
-    @Query("SELECT * FROM app_limits WHERE dailyLimitMinutes > 0")
-    suspend fun limits(): List<AppLimit>
+    /** Every limit there ever was, oldest first. */
+    @Query("SELECT * FROM limits ORDER BY fromDay, target")
+    suspend fun limits(): List<Limit>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun setLimit(limit: AppLimit)
-
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun addLimit(limit: AppLimit)
-
-    @Query("DELETE FROM app_limits WHERE packageName = :packageName")
-    suspend fun deleteLimit(packageName: String)
+    suspend fun setLimit(limit: Limit)
 
     // Days from older versions
     @Query("SELECT * FROM daily_usage WHERE date BETWEEN :first AND :last")
@@ -212,8 +255,8 @@ interface UsageDao {
 
 @Database(
     entities = [AppRecord::class, Visit::class, DayTotal::class, Unlock::class, SyncState::class,
-        Gap::class, DailyUsage::class, AppLimit::class],
-    version = 4,
+        Gap::class, DailyUsage::class, ScreenCheck::class, Limit::class],
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -272,12 +315,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds chosen categories, screen checks, and limits that remember when they applied. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE apps ADD COLUMN category TEXT")
+                db.execSQL("ALTER TABLE sync_state ADD COLUMN checksFrom INTEGER")
+                db.execSQL("CREATE TABLE IF NOT EXISTS checks (at INTEGER NOT NULL, PRIMARY KEY(at))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS limits (target TEXT NOT NULL, fromDay INTEGER NOT NULL, minutes INTEGER NOT NULL, PRIMARY KEY(target, fromDay))")
+                // When the limits were set was never saved, so they apply from today on.
+                db.execSQL("INSERT OR IGNORE INTO apps (packageName, label) SELECT packageName, appLabel FROM app_limits WHERE dailyLimitMinutes > 0")
+                db.execSQL("INSERT INTO limits (target, fromDay, minutes) SELECT packageName, ${java.time.LocalDate.now().toEpochDay()}, dailyLimitMinutes FROM app_limits WHERE dailyLimitMinutes > 0")
+                db.execSQL("DROP TABLE app_limits")
+            }
+        }
+
         @Volatile private var INSTANCE: AppDatabase? = null
 
         fun get(context: android.content.Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "serein.db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build().also { INSTANCE = it }
             }
 

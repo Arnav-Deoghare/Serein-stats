@@ -1,5 +1,7 @@
 package com.serein.desktop.data
 
+import com.serein.devices.Span
+import com.serein.devices.Use
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
@@ -22,16 +24,18 @@ data class DayUse(val date: LocalDate, val apps: List<AppUse>, val unlocks: Int)
     val millis = apps.sumOf { it.millis }
 }
 
-/** The empty desktop and the parts of Windows around it, which are like a phone's home screen. */
+/** The empty desktop and the parts of Windows or macOS around it, which are like a phone's home screen. */
 const val DESKTOP = "desktop"
 private val NOT_COUNTED = setOf(DESKTOP, "lockapp.exe", "logonui.exe", "searchhost.exe", "searchapp.exe",
-    "startmenuexperiencehost.exe", "shellexperiencehost.exe", "shellhost.exe", "textinputhost.exe")
+    "startmenuexperiencehost.exe", "shellexperiencehost.exe", "shellhost.exe", "textinputhost.exe",
+    "com.apple.loginwindow", "com.apple.ScreenSaver.Engine", "com.apple.dock", "com.apple.Spotlight",
+    "com.apple.notificationcenterui", "com.apple.controlcenter")
 
 /**
  * The history on this computer. serein.db has exactly the tables of the Android app (see
  * data/AppDatabase.kt there): `visits` has every visit, `day_totals` adds them up per app and day, and
  * which apps count is decided when reading. What only a computer has, which is where programs are and
- * Serein's settings here, is in windows.db next to it.
+ * Serein's settings here, is in windows.db next to it, or mac.db on a Mac.
  *
  * sites.db is a second one with the same tables, where every "app" is a website in a browser, such as
  * "chrome.exe/example.com". That time is part of the browser's own, so it's never added to a day's total.
@@ -55,6 +59,7 @@ class Store(file: File?, windows: File? = file?.resolveSibling("windows.db"), pr
         when {
             first -> upgrade(file)
             version == 0 -> transaction { createTables() }
+            version == 4 -> transaction { upgradeFrom4() }
             else -> check(version == VERSION) { "This history was saved by another version of Serein." }
         }
     }
@@ -63,6 +68,21 @@ class Store(file: File?, windows: File? = file?.resolveSibling("windows.db"), pr
         TABLES.forEach { run(it) }
         run("PRAGMA main.user_version=$VERSION")
     }
+
+    /** The same step as MIGRATION_4_5 in the Android app. */
+    private fun upgradeFrom4() {
+        run("ALTER TABLE main.apps ADD COLUMN `category` TEXT")
+        run("ALTER TABLE main.sync_state RENAME TO old_sync_state")
+        TABLES.filter { sql -> listOf("sync_state", "checks", "limits").any { "TABLE `$it`" in sql } }.forEach { run(it) }
+        run("INSERT INTO main.sync_state (id, readFrom, readAt) SELECT id, readFrom, readAt FROM old_sync_state")
+        run("INSERT OR IGNORE INTO main.apps (packageName, label) SELECT packageName, appLabel FROM app_limits WHERE dailyLimitMinutes > 0")
+        run("INSERT INTO main.limits (target, fromDay, minutes) SELECT packageName, ?, dailyLimitMinutes FROM app_limits WHERE dailyLimitMinutes > 0", today())
+        run("DROP TABLE main.old_sync_state")
+        run("DROP TABLE main.app_limits")
+        run("PRAGMA main.user_version=$VERSION")
+    }
+
+    internal fun today(): Long = LocalDate.now(zone()).toEpochDay()
 
     /** Moves a history from the first Serein for Windows over. A copy of it as it was stays next to it. */
     private fun upgrade(file: File?) {
@@ -154,6 +174,36 @@ class Store(file: File?, windows: File? = file?.resolveSibling("windows.db"), pr
         return DayUse(date, uses.sortedByDescending { it.millis }, unlocks)
     }
 
+    /** What was used on that day up to [moment]. Null when the history doesn't go back to the start of that day. */
+    @Synchronized
+    fun usedBy(moment: LocalDateTime): Long? {
+        val date = moment.toLocalDate()
+        val at = moment.atZone(zone()).toInstant().toEpochMilli()
+        val first = query("SELECT MIN(startedAt) FROM visits") { it.getLong(1).takeIf { _ -> !it.wasNull() } }.single()
+        if (first == null || startOf(date) <= first) return null
+        val counted = apps().filter { it.counts }.map { it.key }.toSet()
+        return query("SELECT appId, startedAt, endedAt, millis FROM visits WHERE startedAt >= ? AND startedAt < ?", startOf(date), at) {
+            it.getLong(1) to if (it.getLong(3) <= at) it.getLong(4) else it.getLong(4) * (at - it.getLong(2)) / (it.getLong(3) - it.getLong(2))
+        }.filter { it.first in counted }.sumOf { it.second }
+    }
+
+    /** What counts on this computer from [first] up to, but not including, [end]. */
+    @Synchronized
+    fun use(first: LocalDate, end: LocalDate): Use {
+        val counted = apps().filter { it.counts }.map { it.key }.toSet()
+        val total = query("SELECT appId, millis FROM day_totals WHERE day >= ? AND day < ?", first.toEpochDay(), end.toEpochDay()) {
+            if (it.getLong(1) in counted) it.getLong(2) else 0
+        }.sum()
+        val spans = query("SELECT appId, startedAt, endedAt, millis FROM visits WHERE startedAt >= ? AND startedAt < ?", startOf(first), startOf(end)) {
+            if (it.getLong(1) in counted) Span(it.getLong(2), it.getLong(3), it.getLong(4)) else null
+        }.filterNotNull()
+        return Use(spans, maxOf(0, total - spans.sumOf { it.millis }))
+    }
+
+    /** When each visit between two times started. */
+    @Synchronized
+    fun starts(from: Long, to: Long): List<Long> = query("SELECT startedAt FROM visits WHERE startedAt BETWEEN ? AND ?", from, to) { it.getLong(1) }
+
     @Synchronized
     fun firstDay(): LocalDate? = query("SELECT MIN(day) FROM day_totals WHERE millis > 0") { it.getLong(1).takeIf { _ -> !it.wasNull() } }
         .single()?.let(LocalDate::ofEpochDay)
@@ -168,6 +218,29 @@ class Store(file: File?, windows: File? = file?.resolveSibling("windows.db"), pr
 
     @Synchronized
     fun setSetting(name: String, value: String) = run("INSERT OR REPLACE INTO windows.settings (name, value) VALUES (?, ?)", name, value)
+
+    /** A rule that was never changed has its usual value. */
+    fun pauseRules(): PauseRules {
+        val usual = PauseRules()
+        fun yes(name: String, otherwise: Boolean) = setting(name)?.let { it == "yes" } ?: otherwise
+        return PauseRules(
+            idleMinutes = when (val minutes = setting("pause_idle_minutes")) {
+                "never" -> null
+                else -> minutes?.toIntOrNull()?.takeIf { it > 0 } ?: usual.idleMinutes
+            },
+            watchingCounts = yes("watching_counts", usual.watchingCounts),
+            whenLocked = yes("pause_locked", usual.whenLocked),
+            whenDisplayOff = yes("pause_display_off", usual.whenDisplayOff),
+        )
+    }
+
+    fun setPauseRules(rules: PauseRules) = transaction {
+        fun put(name: String, on: Boolean) = setSetting(name, if (on) "yes" else "no")
+        setSetting("pause_idle_minutes", rules.idleMinutes?.toString() ?: "never")
+        put("watching_counts", rules.watchingCounts)
+        put("pause_locked", rules.whenLocked)
+        put("pause_display_off", rules.whenDisplayOff)
+    }
 
     // ── SQL ───────────────────────────────────────────────────
 
@@ -203,19 +276,20 @@ class Store(file: File?, windows: File? = file?.resolveSibling("windows.db"), pr
 
     internal companion object {
         /** The Android app's version number and tables. Change them together with AppDatabase.kt there, and add a step in init. */
-        const val VERSION = 4
+        const val VERSION = 5
         val TABLES = listOf(
-            "CREATE TABLE `apps` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `packageName` TEXT NOT NULL, `label` TEXT NOT NULL, `counted` INTEGER)",
+            "CREATE TABLE `apps` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `packageName` TEXT NOT NULL, `label` TEXT NOT NULL, `counted` INTEGER, `category` TEXT)",
             "CREATE UNIQUE INDEX `index_apps_packageName` ON `apps` (`packageName`)",
             "CREATE TABLE `visits` (`appId` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER NOT NULL, `millis` INTEGER NOT NULL, PRIMARY KEY(`startedAt`, `appId`))",
             "CREATE INDEX `index_visits_appId_startedAt` ON `visits` (`appId`, `startedAt`)",
             "CREATE TABLE `day_totals` (`day` INTEGER NOT NULL, `appId` INTEGER NOT NULL, `millis` INTEGER NOT NULL, `opens` INTEGER NOT NULL, PRIMARY KEY(`day`, `appId`))",
             "CREATE INDEX `index_day_totals_appId_day` ON `day_totals` (`appId`, `day`)",
             "CREATE TABLE `unlocks` (`at` INTEGER NOT NULL, PRIMARY KEY(`at`))",
-            "CREATE TABLE `sync_state` (`id` INTEGER NOT NULL, `readFrom` INTEGER NOT NULL, `readAt` INTEGER, PRIMARY KEY(`id`))",
+            "CREATE TABLE `sync_state` (`id` INTEGER NOT NULL, `readFrom` INTEGER NOT NULL, `readAt` INTEGER, `checksFrom` INTEGER, PRIMARY KEY(`id`))",
             "CREATE TABLE `gaps` (`startedAt` INTEGER NOT NULL, `endedAt` INTEGER NOT NULL, PRIMARY KEY(`startedAt`))",
             "CREATE TABLE `daily_usage` (`date` TEXT NOT NULL, `packageName` TEXT NOT NULL, `appLabel` TEXT NOT NULL, `durationMinutes` INTEGER NOT NULL, `recordedAt` INTEGER NOT NULL, PRIMARY KEY(`date`, `packageName`))",
-            "CREATE TABLE `app_limits` (`packageName` TEXT NOT NULL, `appLabel` TEXT NOT NULL, `dailyLimitMinutes` INTEGER NOT NULL, PRIMARY KEY(`packageName`))",
+            "CREATE TABLE `checks` (`at` INTEGER NOT NULL, PRIMARY KEY(`at`))",
+            "CREATE TABLE `limits` (`target` TEXT NOT NULL, `fromDay` INTEGER NOT NULL, `minutes` INTEGER NOT NULL, PRIMARY KEY(`target`, `fromDay`))",
         )
         /** A shorter visit adds its time, but doesn't count as opening the app. The same as on the phone. */
         private const val SHORTEST_OPEN = 1_000

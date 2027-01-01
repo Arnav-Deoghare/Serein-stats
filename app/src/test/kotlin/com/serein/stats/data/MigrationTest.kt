@@ -31,7 +31,7 @@ class MigrationTest : HistoryTest() {
         assertEquals("a.mail" to "Mail", app.packageName to app.label)
         val day = java.time.LocalDate.of(2024, 2, 29).toEpochDay()
         assertEquals(35 * MINUTE, dao.totalsOn(day, emptyList()).single().millis)
-        assertEquals(45, dao.limits().single().dailyLimitMinutes)
+        assertEquals(Limit("a.mail", today.toEpochDay(), 45), dao.limits().single())
     }
 
     @Test fun `version 2 keeps every day of every app`() = runBlocking {
@@ -64,7 +64,7 @@ class MigrationTest : HistoryTest() {
         assertEquals(DayTotal(0, 7, 4500, 2), dao.totalsOn(0, emptyList()).single())
         assertEquals(1, dao.countUnlocks(0, 1000))
         assertEquals(SyncState(1, readFrom = 6000, readAt = 9000), dao.syncState())
-        assertEquals(1, dao.limits().size)
+        assertEquals(Limit("a.mail", today.toEpochDay(), 45), dao.limits().single())
         assertEquals(1, dao.oldDays("0000", "9999").size)
         assertEquals(emptyList<Gap>(), dao.gaps())
     }
@@ -73,6 +73,25 @@ class MigrationTest : HistoryTest() {
         oldDatabase(3, LIMITS, DAILY, *VERSION_3)
         assertNull(dao.syncState())
         assertEquals(emptyList<AppRecord>(), dao.apps())
+    }
+
+    @Test fun `version 4 keeps its limits, and an app that has only a limit`() = runBlocking {
+        oldDatabase(4, LIMITS, DAILY, *VERSION_4,
+            "INSERT INTO apps VALUES (7, 'a.mail', 'Mail', 1)",
+            "INSERT INTO visits VALUES (7, 1000, 5000, 3500)",
+            "INSERT INTO gaps VALUES (100, 900)",
+            "INSERT INTO sync_state VALUES (1, 6000, 9000)",
+            "INSERT INTO app_limits VALUES ('a.mail', 'Mail', 45)",
+            "INSERT INTO app_limits VALUES ('b.maps', 'Maps', 20)",
+            "INSERT INTO app_limits VALUES ('c.chat', 'Chat', 0)")
+
+        assertEquals(listOf(Limit("a.mail", today.toEpochDay(), 45), Limit("b.maps", today.toEpochDay(), 20)), dao.limits())
+        assertEquals(AppRecord(7, "a.mail", "Mail", true, category = null), dao.apps().first())
+        assertEquals(listOf("Mail", "Maps"), dao.apps().map { it.label })
+        assertEquals(SyncState(1, readFrom = 6000, readAt = 9000, checksFrom = null), dao.syncState())
+        assertEquals(1, dao.visitsBetween(0, 10_000).size)
+        assertEquals(listOf(Gap(100, 900)), dao.gaps())
+        assertNull(dao.firstCheck())
     }
 
     private companion object {
@@ -88,5 +107,8 @@ class MigrationTest : HistoryTest() {
             "CREATE INDEX index_day_totals_appId_day ON day_totals (appId, day)",
             "CREATE TABLE unlocks (at INTEGER NOT NULL, PRIMARY KEY(at))",
             "CREATE TABLE sync_state (id INTEGER NOT NULL, readFrom INTEGER NOT NULL, PRIMARY KEY(id))")
+        val VERSION_4 = VERSION_3.dropLast(1).toTypedArray() + arrayOf(
+            "CREATE TABLE sync_state (id INTEGER NOT NULL, readFrom INTEGER NOT NULL, readAt INTEGER, PRIMARY KEY(id))",
+            "CREATE TABLE gaps (startedAt INTEGER NOT NULL, endedAt INTEGER NOT NULL, PRIMARY KEY(startedAt))")
     }
 }

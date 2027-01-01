@@ -35,6 +35,9 @@ class VisitBuilder(
     private var canJoin = false
 
     val unlocks = mutableListOf<Long>()
+    /** When the display came on and went off again without an unlock or an app. Notifications can light it up too. */
+    val checks = mutableListOf<Long>()
+    private var litAt: Long? = null
 
     /** Everything before this moment is final, so a later read of the log can start here. */
     var settledAt: Long? = null
@@ -65,9 +68,13 @@ class VisitBuilder(
             }
             DISPLAY_ON -> {
                 displayOn = true
+                // A fingerprint can unlock the phone just before the display is on.
+                litAt = event.at.takeIf { it - (unlocks.lastOrNull() ?: 0L) > UNLOCK_SLACK }
                 updateAll(event.at)
             }
             DISPLAY_OFF -> {
+                litAt?.let { checks += it }
+                litAt = null
                 closeAll(event.at)
                 displayOn = false
                 settledAt = event.at
@@ -75,8 +82,12 @@ class VisitBuilder(
             SHUTDOWN, STARTUP -> {
                 closeAll(event.at)
                 displayOn = true
+                litAt = null
             }
-            UNLOCKED -> if (event.at - (unlocks.lastOrNull() ?: 0L) > 3_000) unlocks += event.at
+            UNLOCKED -> {
+                litAt = null
+                if (event.at - (unlocks.lastOrNull() ?: 0L) > UNLOCK_SLACK) unlocks += event.at
+            }
         }
         if (!logsDisplay && apps.values.all { it.resumed.isEmpty() }) settledAt = event.at
     }
@@ -100,6 +111,7 @@ class VisitBuilder(
         val since = app.since
         if (inUse && since == null) {
             app.since = at
+            litAt = null
         } else if (!inUse && since != null) {
             app.since = null
             close(name, since, at)
@@ -139,5 +151,7 @@ class VisitBuilder(
         const val STARTUP = 27
 
         private const val JOIN_GAP = 5_000L
+        /** The phone's log can have an unlock twice, or a little out of order. */
+        const val UNLOCK_SLACK = 3_000L
     }
 }

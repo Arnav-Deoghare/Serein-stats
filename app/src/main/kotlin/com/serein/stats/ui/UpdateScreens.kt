@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.serein.stats.BuildConfig
 import com.serein.stats.update.Updater
+import com.serein.theme.SchemeColors
 
 /** Settings > Software update, on test builds. Opening it checks for a newer build. */
 @Composable

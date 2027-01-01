@@ -16,6 +16,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.serein.theme.DisplayFont
+import com.serein.theme.SchemeColors
 import kotlinx.coroutines.launch
 
 private val introPages = listOf(
@@ -46,7 +48,7 @@ fun IntroScreen(c: SchemeColors, onDone: () -> Unit) {
                     SereinLogo(72.dp)
                     Spacer(Modifier.height(28.dp))
                 }
-                Text(title, color = c.text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Text(title, color = c.text, fontFamily = DisplayFont, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(12.dp))
                 Text(body, color = c.text2, fontSize = 16.sp, lineHeight = 23.sp)
             }

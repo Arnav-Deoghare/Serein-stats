@@ -3,10 +3,11 @@ package com.serein.stats.ui
 import android.widget.ImageView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -18,14 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -40,10 +34,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.serein.stats.R
-
-// Measured from Digital Wellbeing.
-val CARD_RADIUS = 27.dp
-val CARD_MARGIN = 10.dp
+import com.serein.theme.BarLabel
+import com.serein.theme.CARD_MARGIN
+import com.serein.theme.CARD_RADIUS
+import com.serein.theme.DisplayFont
+import com.serein.theme.Glass
+import com.serein.theme.PAGE_MARGIN
+import com.serein.theme.SchemeColors
+import com.serein.theme.Split
+import com.serein.theme.TAB_BAR_SPACE
+import com.serein.theme.TabBar
+import com.serein.theme.buttonShape
+import com.serein.theme.chartLines
+import com.serein.theme.domedBar
 
 /** The home screen icon, drawn inside the app. It looks the same in every theme. */
 @Composable
@@ -67,11 +70,11 @@ fun TitleBar(
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     Row(
-        Modifier.fillMaxWidth().height(64.dp).padding(start = if (onBack == null) 24.dp else 4.dp, end = 4.dp),
+        Modifier.fillMaxWidth().height(64.dp).padding(start = if (onBack == null) PAGE_MARGIN else 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) IconAction(c, R.drawable.ic_back, "Back", onBack)
-        Text(title, color = c.text, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+        Text(title, color = c.text, fontFamily = DisplayFont, fontSize = 23.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         actions()
     }
@@ -102,22 +105,6 @@ fun Stepper(c: SchemeColors, label: String, previous: String, next: String, onPr
     }
 }
 
-/** A row of choices with the picked one in a grey pill. */
-@Composable
-fun PillTabs(c: SchemeColors, labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-        labels.forEachIndexed { i, label ->
-            Box(Modifier.weight(1f).height(40.dp).clip(CircleShape)
-                .background(if (i == selected) c.pill else Color.Transparent)
-                .selectable(i == selected, role = Role.Tab) { onPick(i) },
-                contentAlignment = Alignment.Center) {
-                Text(label, color = if (i == selected) c.text else c.text2, fontSize = 15.sp,
-                    fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal)
-            }
-        }
-    }
-}
-
 @Composable
 fun Card(c: SchemeColors, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
@@ -141,40 +128,33 @@ fun EmptyNote(c: SchemeColors, text: String) {
     }
 }
 
+/** The room a page with tabs leaves at its end: the bar, and Android's own buttons under it. */
+@Composable
+fun underBar() = TAB_BAR_SPACE + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
 class Tab(val label: String, val icon: Int)
 
 @Composable
-fun BottomBar(c: SchemeColors, tabs: List<Tab>, selected: Int, onPick: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().height(64.dp)) {
-        tabs.forEachIndexed { i, tab ->
-            val color = if (i == selected) c.text else c.text2
-            Column(Modifier.weight(1f).fillMaxHeight().selectable(i == selected, role = Role.Tab) { onPick(i) },
-                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(painterResource(tab.icon), contentDescription = null, tint = color, modifier = Modifier.size(24.dp))
-                Spacer(Modifier.height(3.dp))
-                Text(tab.label, color = color, fontSize = 12.sp,
-                    fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal)
-            }
-        }
+fun BottomBar(c: SchemeColors, glass: Glass, tabs: List<Tab>, selected: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) =
+    TabBar(c, glass, tabs.map { it.label }, selected, onPick, modifier) { i, tint ->
+        Icon(painterResource(tabs[i].icon), contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
     }
-}
 
-/** Small grey heading above a card. */
+/** The heading of a part of a screen. */
 @Composable
 fun CardLabel(c: SchemeColors, text: String) {
-    Text(text, color = c.text2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 8.dp))
+    Text(text, color = c.text, fontFamily = DisplayFont, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = PAGE_MARGIN, end = PAGE_MARGIN, top = 26.dp, bottom = 10.dp))
 }
 
 @Composable
-fun Divider(c: SchemeColors) =
-    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(c.divider))
+fun Divider(c: SchemeColors) = Split(c)
 
 /** The big number at the top of a chart card. */
 @Composable
 fun CardTotal(c: SchemeColors, value: String, label: String) {
     Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 16.dp)) {
-        Text(value, color = c.text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text(value, color = c.text, fontFamily = DisplayFont, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(label, color = c.text2, fontSize = 14.sp)
     }
 }
@@ -205,15 +185,16 @@ fun CardLink(c: SchemeColors, text: String, onClick: () -> Unit) {
     Divider(c)
     Box(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 16.dp),
         contentAlignment = Alignment.Center) {
-        Text(text, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, color = c.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 fun PrimaryButton(c: SchemeColors, text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val touches = remember { MutableInteractionSource() }
     Box(
-        modifier.fillMaxWidth().padding(horizontal = 24.dp).heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(26.dp)).background(c.accent).clickable(onClick = onClick),
+        modifier.fillMaxWidth().padding(horizontal = PAGE_MARGIN).heightIn(min = 52.dp)
+            .clip(buttonShape(touches)).background(c.accent).clickable(touches, LocalIndication.current, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(text, color = c.onAccent, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -243,7 +224,7 @@ class Bar(val label: String, val description: String, val parts: List<Pair<Long,
     val total = parts.sumOf { it.first }
 }
 
-private val AXIS_WIDTH = 34.dp
+private val AXIS_WIDTH = 36.dp
 
 /** Rounds up to a chart height whose half is also a round number of minutes or hours. */
 fun niceMinutes(max: Long): Long =
@@ -256,8 +237,8 @@ fun niceCount(max: Long): Long =
 fun axisMinutes(m: Long): String = if (m % 60 == 0L) "${m / 60} h" else "$m m"
 
 /**
- * Bars over three grid lines, with the scale on the right as in Digital Wellbeing.
- * With [onPick], bars can be tapped and [selected] gets a filled circle around its label.
+ * Bars that stand on a horizon, with the scale on the left.
+ * With [onPick], bars can be tapped and [selected] gets a small reflection under its label.
  * [axis] replaces the label under each bar when there are too many bars to label.
  */
 @Composable
@@ -271,40 +252,25 @@ fun BarChart(
     axis: List<String>? = null,
     onPick: ((Int) -> Unit)? = null
 ) {
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Box(Modifier.fillMaxWidth().height(height + 8.dp)) {
-            Canvas(Modifier.fillMaxSize().padding(top = 8.dp, end = AXIS_WIDTH)) {
-                listOf(0f, 0.5f, 1f).forEach { y ->
-                    drawLine(c.divider, Offset(0f, size.height * y), Offset(size.width, size.height * y), 1.dp.toPx())
-                }
+            Canvas(Modifier.fillMaxSize().padding(top = 8.dp, start = AXIS_WIDTH)) {
+                chartLines(c)
                 val slot = size.width / bars.size.coerceAtLeast(1)
-                val barWidth = minOf(10.dp.toPx(), slot * 0.6f)
+                val barWidth = minOf(22.dp.toPx(), slot * 0.62f)
                 bars.forEachIndexed { i, bar ->
                     if (bar.total <= 0) return@forEachIndexed
-                    val barHeight = (size.height * bar.total / top).coerceIn(minOf(barWidth, size.height), size.height)
-                    val left = slot * i + (slot - barWidth) / 2
-                    val outline = Path().apply {
-                        addRoundRect(RoundRect(
-                            Rect(Offset(left, size.height - barHeight), Size(barWidth, barHeight)),
-                            CornerRadius(barWidth / 2)
-                        ))
-                    }
-                    clipPath(outline) {
-                        var bottom = size.height
-                        bar.parts.forEach { (value, color) ->
-                            val h = barHeight * value / bar.total
-                            drawRect(color, Offset(left, bottom - h), Size(barWidth, h))
-                            bottom -= h
-                        }
-                    }
+                    // Tall enough to see, however short the time was.
+                    val barHeight = (size.height * bar.total / top).coerceIn(2.dp.toPx(), size.height)
+                    domedBar(slot * i + (slot - barWidth) / 2, barWidth, barHeight, bar.parts)
                 }
             }
-            Box(Modifier.align(Alignment.TopEnd).width(AXIS_WIDTH - 4.dp).fillMaxHeight()) {
+            Box(Modifier.width(AXIS_WIDTH - 4.dp).fillMaxHeight()) {
                 Text(axisLabel(top), color = c.text2, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1)
                 Text(axisLabel(top / 2), color = c.text2, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1,
                     modifier = Modifier.padding(top = height / 2))
             }
-            if (onPick != null) Row(Modifier.fillMaxSize().padding(end = AXIS_WIDTH)) {
+            if (onPick != null) Row(Modifier.fillMaxSize().padding(start = AXIS_WIDTH)) {
                 bars.forEachIndexed { i, bar ->
                     Box(Modifier.weight(1f).fillMaxHeight()
                         .semantics { contentDescription = bar.description }
@@ -313,21 +279,11 @@ fun BarChart(
             }
         }
         Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth().padding(end = AXIS_WIDTH), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(start = AXIS_WIDTH), verticalAlignment = Alignment.CenterVertically) {
             if (axis != null) axis.forEach { label ->
                 Text(label, color = c.text2, fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f))
             } else bars.forEachIndexed { i, bar ->
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier.size(22.dp).clip(CircleShape)
-                            .background(if (i == selected) c.text else Color.Transparent),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(bar.label, color = if (i == selected) c.card else c.text2, fontSize = 12.sp,
-                            fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal,
-                            textAlign = TextAlign.Center, maxLines = 1)
-                    }
-                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { BarLabel(c, bar.label, i == selected) }
             }
         }
     }

@@ -55,6 +55,12 @@ android {
         }
     }
 
+    // Serein's look, which the Windows app compiles too.
+    sourceSets.getByName("main") {
+        kotlin.srcDir("../shared/kotlin")
+        res.srcDir("../shared/res")
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true

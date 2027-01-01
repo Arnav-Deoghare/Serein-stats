@@ -21,10 +21,10 @@ class BackupTest : HistoryTest() {
     }
 
     private class Everything(val apps: List<AppRecord>, val visits: List<Visit>, val totals: List<DaySum>, val unlocks: List<Long>,
-                             val old: List<DailyUsage>, val limits: List<AppLimit>, val gaps: List<Gap>)
+                             val old: List<DailyUsage>, val limits: List<Limit>, val gaps: List<Gap>, val checks: List<Long>)
 
     private suspend fun everything() = Everything(dao.apps(), dao.visitsBetween(0, Long.MAX_VALUE), dao.dayTotals(emptyList()),
-        dao.unlocksAfter(-1, 1000), dao.oldDays("0000", "9999"), dao.limits(), dao.gaps())
+        dao.unlocksAfter(-1, 1000), dao.oldDays("0000", "9999"), dao.limits(), dao.gaps(), dao.checksAfter(-1, 1000))
 
     private fun assertSame(expected: Everything, actual: Everything) {
         assertEquals(expected.apps, actual.apps)
@@ -34,14 +34,24 @@ class BackupTest : HistoryTest() {
         assertEquals(expected.old.map { it.copy(recordedAt = 0) }, actual.old.map { it.copy(recordedAt = 0) })
         assertEquals(expected.limits, actual.limits)
         assertEquals(expected.gaps, actual.gaps)
+        assertEquals(expected.checks, actual.checks)
     }
+
+    private suspend fun limit(target: String, daysAgo: Long, minutes: Int) =
+        dao.setLimit(Limit(target, today.minusDays(daysAgo).toEpochDay(), minutes))
 
     private suspend fun fillHistory() {
         dao.addApp(AppRecord(1, "a.mail", "Mail, \"work\" and home", counted = false))
         dao.addApp(AppRecord(2, "b.maps", "Karten für Zürich 🗺"))
         dao.addUnlocks(listOf(Unlock(at(3, 9)), Unlock(at(2, 10))))
         dao.addOldDays(listOf(DailyUsage(today.minusDays(300).toString(), "b.maps", "Karten für Zürich 🗺", 42)))
-        dao.setLimit(AppLimit("a.mail", "Mail, \"work\" and home", 30))
+        dao.setCategory(2, "WORK")
+        dao.addChecks(listOf(ScreenCheck(at(3, 12)), ScreenCheck(at(2, 13))))
+        limit("a.mail", 8, 60)
+        limit("a.mail", 3, 30)
+        limit(LimitTarget.TOTAL, 5, 240)
+        limit(LimitTarget.of(Category.SOCIAL), 6, 90)
+        limit(LimitTarget.of(Category.SOCIAL), 2, 0)
         dao.addGaps(listOf(Gap(at(9, 8), at(5, 12))))
         save(visit(1, 3, 9, 30), visit(2, 3, 11, 5), visit(1, 2, 10, 20))
     }
@@ -75,7 +85,8 @@ class BackupTest : HistoryTest() {
         // Other ids, a newer visit, a longer version of a visit in the backup, and another limit.
         dao.addApp(AppRecord(1, "c.chat", "Chat"))
         dao.addApp(AppRecord(2, "a.mail", "Mail"))
-        dao.setLimit(AppLimit("a.mail", "Mail", 90))
+        limit("a.mail", 1, 90)
+        dao.setCategory(2, "SOCIAL")
         save(visit(1, 1, 9, 10), visit(2, 2, 10, 25))
         restore(file)
 
@@ -83,7 +94,9 @@ class BackupTest : HistoryTest() {
         assertEquals(
             listOf("a.mail" to 30L, "b.maps" to 5L, "a.mail" to 25L, "c.chat" to 10L),
             dao.visitsBetween(0, Long.MAX_VALUE).map { names[it.appId] to it.millis / MINUTE })
-        assertEquals(90, dao.limits().single().dailyLimitMinutes)
+        // The limit set here stays, after the ones from before it.
+        assertEquals(listOf(60, 30, 90), dao.limits().filter { it.target == "a.mail" }.map { it.minutes })
+        assertEquals(mapOf("a.mail" to "SOCIAL", "b.maps" to "WORK", "c.chat" to null), dao.apps().associate { it.packageName to it.category })
         assertEquals(25 * MINUTE, dao.dayTotals(emptyList()).first { it.day == today.minusDays(2).toEpochDay() }.millis)
     }
 
@@ -143,6 +156,15 @@ class BackupTest : HistoryTest() {
         startOver()
         assertEquals(3, restore(file).visits)
         assertTrue(dao.gaps().isEmpty())
+    }
+
+    @Test fun `backups from before limits were kept bring back the timers`() = runBlocking {
+        fillHistory()
+        val file = rewrite(backup()) { name, text -> text.takeIf { name !in listOf("limits.csv", "checks.csv", "categories.csv") } }
+        startOver()
+        restore(file)
+        restore(file)
+        assertEquals(listOf(Limit("a.mail", today.toEpochDay(), 30)), dao.limits())
     }
 
     /** The same zip with files changed, or left out where [change] gives null. */

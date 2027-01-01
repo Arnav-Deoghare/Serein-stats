@@ -10,6 +10,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.serein.stats.BuildConfig
 import com.serein.stats.update.Channel
+import com.serein.theme.DisplayFont
+import com.serein.theme.SchemeColors
 
 /** Settings > About. Test builds from develop also get the way in to [UpdateScreen]. */
 @Composable
@@ -18,7 +20,7 @@ fun AboutCard(c: SchemeColors, channel: Channel, onOpenUpdate: () -> Unit) {
         Row(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             SereinLogo(44.dp)
             Spacer(Modifier.width(14.dp))
-            Text("Serein", color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("Serein", color = c.text, fontFamily = DisplayFont, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         }
         Divider(c)
         DetailRow(c, "Version", BuildConfig.VERSION_NAME)

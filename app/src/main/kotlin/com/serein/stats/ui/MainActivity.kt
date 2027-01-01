@@ -2,7 +2,6 @@ package com.serein.stats.ui
 
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,8 +18,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,8 +34,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,8 +48,16 @@ import com.serein.stats.update.Updater
 import com.serein.stats.worker.BackupWorker
 import com.serein.stats.worker.DailySnapshotWorker
 import com.serein.stats.worker.Timers
+import com.serein.theme.ColorScheme
+import com.serein.theme.DisplayFont
+import com.serein.theme.HorizonTabs
+import com.serein.theme.SchemeColors
+import com.serein.theme.behindGlass
+import com.serein.theme.colors
+import com.serein.theme.rememberGlass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -183,8 +186,10 @@ fun SereinApp() {
         else -> Stage.Intro
     }
     SereinTheme(c) {
-        Crossfade(stage, Modifier.fillMaxSize().background(c.bg).systemBarsPadding(), tween(250), label = "stage") { st ->
-            when (st) {
+        Crossfade(stage, Modifier.fillMaxSize().background(c.bg), tween(250), label = "stage") { st ->
+            // The main screens scroll on under Android's own buttons, and make room for them themselves.
+            val sides = if (st == Stage.Main) WindowInsetsSides.Top + WindowInsetsSides.Horizontal else WindowInsetsSides.Vertical + WindowInsetsSides.Horizontal
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.only(sides))) { when (st) {
                 Stage.Update -> requiredUpdate?.let { update ->
                     RequiredUpdateScreen(c, update, updateState,
                         onInstall = { Updater.install(ctx, update) }, onSkip = Updater::skipForNow)
@@ -194,7 +199,7 @@ fun SereinApp() {
                 Stage.Main -> MainNav(c, scheme) { newScheme ->
                     scheme = newScheme; ctx.saveColorScheme(newScheme)
                 }
-            }
+            } }
         }
     }
 }
@@ -209,7 +214,7 @@ fun PermissionScreen(c: SchemeColors, onGrant: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Spacer(Modifier.height(72.dp))
             Column(Modifier.padding(horizontal = 24.dp)) {
-                Text("Allow usage access", color = c.text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Text("Allow usage access", color = c.text, fontFamily = DisplayFont, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(12.dp))
                 Text("Serein needs this to see which apps you use and for how long. Your usage data stays on this phone.",
                     color = c.text2, fontSize = 16.sp, lineHeight = 23.sp)
@@ -238,6 +243,7 @@ private sealed class Dest(val depth: Int) {
     object Stats : Dest(0)
     object Settings : Dest(0)
     object AddTimer : Dest(1)
+    object Devices : Dest(1)
     object Update : Dest(2)
     object Counted : Dest(2)
     object Recording : Dest(2)
@@ -266,9 +272,11 @@ fun MainNav(c: SchemeColors, scheme: ColorScheme, onSchemeChange: (ColorScheme) 
     var inCounted by rememberSaveable { mutableStateOf(false) }
     var inRecording by rememberSaveable { mutableStateOf(false) }
     var addingTimer by rememberSaveable { mutableStateOf(false) }
+    var inDevices by rememberSaveable { mutableStateOf(false) }
     var todayUsage by remember { mutableStateOf(DayUsage.EMPTY) }
     var days by remember { mutableStateOf<List<DaySummary>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var yesterday by remember { mutableStateOf<Long?>(null) }
     var timers by remember { mutableStateOf<List<AppTimer>>(emptyList()) }
     var weekChanges by remember { mutableStateOf<List<AppChange>?>(null) }
     var canNotify by remember { mutableStateOf(true) }
@@ -299,6 +307,7 @@ fun MainNav(c: SchemeColors, scheme: ColorScheme, onSchemeChange: (ColorScheme) 
                 try {
                     val loaded = UsageHelper.getDays(ctx)
                     todayUsage = UsageHelper.getDay(ctx, loaded.last().startMillis)
+                    yesterday = UsageHelper.getYesterdayByNow(ctx)
                     timers = UsageHelper.getTimers(ctx)
                     weekChanges = UsageHelper.getWeekChanges(ctx)
                     canNotify = Timers.canNotify(ctx)
@@ -336,6 +345,7 @@ fun MainNav(c: SchemeColors, scheme: ColorScheme, onSchemeChange: (ColorScheme) 
             tab == 2 -> Dest.Settings
             tab == 1 -> Dest.Stats
             addingTimer -> Dest.AddTimer
+            inDevices -> Dest.Devices
             else -> selectedCategory?.let { Dest.InCategory(it) } ?: Dest.Home
         }
     // Remembers scroll positions, so coming back lands where you left off.
@@ -345,10 +355,11 @@ fun MainNav(c: SchemeColors, scheme: ColorScheme, onSchemeChange: (ColorScheme) 
     val onTab = dest == Dest.Home || dest == Dest.Stats || dest == Dest.Settings
     BackHandler(enabled = onTab && tab != 0) { tab = 0 }
 
-    Column(Modifier.fillMaxSize().background(c.bg)) {
+    val glass = rememberGlass()
+    Box(Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = dest,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.fillMaxSize().behindGlass(glass).background(c.bg),
             transitionSpec = {
                 if (targetState.depth == initialState.depth) return@AnimatedContent fadeIn(tween(180)).togetherWith(fadeOut(tween(120)))
                 val dir = if (targetState.depth > initialState.depth) 1 else -1
@@ -359,13 +370,13 @@ fun MainNav(c: SchemeColors, scheme: ColorScheme, onSchemeChange: (ColorScheme) 
             },
             label = "screen"
         ) { target ->
-            when (target) {
+            Box(if (target.depth == 0) Modifier else Modifier.navigationBarsPadding()) { when (target) {
                 is Dest.App -> {
                     LaunchedEffect(target.dayStart) { if (target.dayStart != todayStart) pastDays.load(ctx, target.dayStart) }
                     AppDetailScreen(c, target.app, target.dayStart, isToday = target.dayStart == todayStart,
                         day = usageOn(target.dayStart), change = weekChanges?.firstOrNull { it.packageName == target.app.packageName },
-                        timer = timers.firstOrNull { it.packageName == target.app.packageName },
-                        onTimerSaved = ::reload, onBack = { selectedApp = null })
+                        timer = timers.firstOrNull { it.target == target.app.packageName },
+                        onChanged = ::reload, onBack = { selectedApp = null })
                 }
                 // The day stays selected while an app is open, so back from the app returns to it.
                 is Dest.Day -> {
@@ -398,12 +409,15 @@ fun MainNav(c: SchemeColors, scheme: ColorScheme, onSchemeChange: (ColorScheme) 
                 Dest.Recording -> RecordingScreen(c, recording, days, onBack = { inRecording = false })
                 is Dest.InCategory -> {
                     BackHandler { selectedCategory = null }
-                    val apps = todayUsage.apps.filter { categoryOf(ctx, it.packageName) == target.category }
+                    val apps = todayUsage.apps.filter { it.category == target.category }
                     AppListScreen(c, target.category.label, apps.sumOf { it.millis } / 60_000, apps,
-                        onBack = { selectedCategory = null }, onOpenApp = { openApp(it, todayStart) })
+                        onBack = { selectedCategory = null }, onOpenApp = { openApp(it, todayStart) }) {
+                        CategoryTimerCard(c, target.category, timers.firstOrNull { it.category == target.category }, onSaved = ::reload)
+                    }
                 }
-                Dest.AddTimer -> AddTimerScreen(c, timers.map { it.packageName }.toSet(),
+                Dest.AddTimer -> AddTimerScreen(c, timers.map { it.target }.toSet(), todayUsage,
                     onBack = { addingTimer = false }, onSaved = ::reload)
+                Dest.Devices -> AllDevicesScreen(c, days.firstOrNull()?.startMillis, refresh = todayUsage, onBack = { inDevices = false })
                 Dest.Home -> when {
                     loading -> Loading(c)
                     days.isEmpty() -> EmptyNote(c, UNREADABLE)
@@ -414,11 +428,15 @@ fun MainNav(c: SchemeColors, scheme: ColorScheme, onSchemeChange: (ColorScheme) 
                             backupError != null -> Notice("The weekly backup didn't work", backupError.orEmpty()) { tab = 2 }
                             else -> null
                         }
-                        HomeScreen(c, todayUsage, timers, canNotify, notice,
-                            onOpenStats = { tab = 1 },
+                        HomeScreen(c, todayUsage, yesterday, timers, canNotify, notice,
+                            onOpenStats = { tab = 1 }, onOpenDevices = { inDevices = true },
                             onOpenCategory = { selectedCategory = it },
-                            onOpenTimer = { openApp(DayAppUsage(it.label, it.packageName, it.used), todayStart) },
-                            onAddTimer = { addingTimer = true })
+                            onOpenTimer = { timer ->
+                                val category = timer.category
+                                if (category != null) selectedCategory = category
+                                else openApp(DayAppUsage(timer.label, timer.target, timer.used), todayStart)
+                            },
+                            onAddTimer = { addingTimer = true }, onTimerSaved = ::reload)
                     }
                 }
                 Dest.Stats -> if (loading) Loading(c) else saved.SaveableStateProvider("stats") {
@@ -430,464 +448,17 @@ fun MainNav(c: SchemeColors, scheme: ColorScheme, onSchemeChange: (ColorScheme) 
                         onOpenPeriod = { title, usage -> selectedPeriod = Dest.Period(title, usage) }
                     )
                 }
-            }
+            } }
         }
-        if (onTab) BottomBar(c, TABS, tab) { tab = it }
+        if (onTab) BottomBar(c, glass, TABS, tab, { tab = it }, Modifier.align(Alignment.BottomCenter))
     }
 }
 
 private val TABS = listOf(Tab("Home", R.drawable.ic_home), Tab("Week", R.drawable.ic_week), Tab("Settings", R.drawable.ic_settings))
-private const val UNREADABLE = "Your usage couldn't be read. Trying again shortly."
+internal const val UNREADABLE = "Your usage couldn't be read. Trying again shortly."
 
-// ═══════════════════════════════════════════════════════════════
-// WEEK AND YEAR
-// ═══════════════════════════════════════════════════════════════
-
-private fun dayTitle(day: DaySummary, todayStart: Long) =
+internal fun dayTitle(day: DaySummary, todayStart: Long) =
     if (day.startMillis == todayStart) "Today" else "${day.label}, ${day.date}"
-
-/** Midnight on the Monday of the week that [millis] falls in. */
-private fun mondayOf(millis: Long) = Calendar.getInstance().apply {
-    timeInMillis = millis
-    set(Calendar.HOUR_OF_DAY,0); set(Calendar.MINUTE,0); set(Calendar.SECOND,0); set(Calendar.MILLISECOND,0)
-    add(Calendar.DAY_OF_YEAR, -((get(Calendar.DAY_OF_WEEK) + 5) % 7)) // Mon=0 ... Sun=6
-}.timeInMillis
-
-/** One place in a Monday to Sunday week. [day] is null in the future or before the history starts. */
-private class DaySlot(val start: Long, val day: DaySummary?) {
-    val coverage get() = day?.coverage ?: Coverage.FULL
-    val number: String = SimpleDateFormat("d", Locale.getDefault()).format(Date(start))
-    val letter: String = SimpleDateFormat("EEE", Locale.getDefault()).format(Date(start)).take(1)
-    val name: String = SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(Date(start))
-}
-
-private fun weeksOf(days: List<DaySummary>): List<List<DaySlot>> =
-    days.groupBy { mondayOf(it.startMillis) }.toSortedMap().map { (monday, inWeek) ->
-        val byStart = inWeek.associateBy { it.startMillis }
-        (0..6).map { i ->
-            val start = Calendar.getInstance().apply { timeInMillis = monday; add(Calendar.DAY_OF_YEAR, i) }.timeInMillis
-            DaySlot(start, byStart[start])
-        }
-    }
-
-@Composable
-fun StatsScreen(
-    c: SchemeColors,
-    todayUsage: DayUsage,
-    days: List<DaySummary>,
-    pastDays: PastDays,
-    weekChanges: List<AppChange>?,
-    onOpenApp: (DayAppUsage, Long) -> Unit,
-    onOpenDay: (DaySummary) -> Unit,
-    onOpenTimeline: (DaySummary) -> Unit,
-    onOpenPeriod: (String, PeriodUsage) -> Unit
-) {
-    val today = days.lastOrNull()
-    // Start of the picked day, or null for today, so today stays picked as its minutes go up.
-    var pickedStart by rememberSaveable { mutableStateOf<Long?>(null) }
-    val picked = days.firstOrNull { it.startMillis == pickedStart } ?: today
-    var yearly by rememberSaveable { mutableStateOf(false) }
-    var choosingDate by remember { mutableStateOf(false) }
-    // Set after picking a date, until the week chart has moved there.
-    var jumping by remember { mutableStateOf(false) }
-
-    Column(Modifier.fillMaxSize()) {
-        TitleBar(c, "Screen time") {
-            if (picked != null) IconAction(c, R.drawable.ic_calendar, "Go to a date") { choosingDate = true }
-        }
-        // Keep this as if/else: this Compose version crashes on an early return out of a Column.
-        if (picked == null || today == null) {
-            EmptyNote(c, UNREADABLE)
-        } else {
-            PillTabs(c, listOf("Week", "Year"), if (yearly) 1 else 0) { yearly = it == 1 }
-            if (yearly) {
-                YearView(c, todayUsage.minutes, days, onOpenApp = { onOpenApp(it, today.startMillis) }, onOpenPeriod)
-            } else {
-                WeekView(c, todayUsage, days, today, picked, pastDays, weekChanges, jumping, onJumped = { jumping = false },
-                    onPick = { day -> pickedStart = day.startMillis.takeIf { it != today.startMillis } },
-                    onOpenApp, onOpenDay, onOpenTimeline)
-            }
-            if (choosingDate) JumpToDate(c, days, picked, onDismiss = { choosingDate = false }) { day ->
-                choosingDate = false
-                pickedStart = day.startMillis.takeIf { it != today.startMillis }
-                yearly = false
-                jumping = true
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun WeekView(
-    c: SchemeColors,
-    todayUsage: DayUsage,
-    days: List<DaySummary>,
-    today: DaySummary,
-    picked: DaySummary,
-    pastDays: PastDays,
-    weekChanges: List<AppChange>?,
-    jumping: Boolean,
-    onJumped: () -> Unit,
-    onPick: (DaySummary) -> Unit,
-    onOpenApp: (DayAppUsage, Long) -> Unit,
-    onOpenDay: (DaySummary) -> Unit,
-    onOpenTimeline: (DaySummary) -> Unit
-) {
-    val ctx = LocalContext.current
-    val weeks = remember(days) { weeksOf(days) }
-    val viewingToday = picked == today
-
-    fun usageOn(day: DaySummary) = if (day == today) todayUsage else pastDays.loaded[day.startMillis] ?: DayUsage.EMPTY
-    fun minutesOn(day: DaySummary) = if (day == today) todayUsage.minutes else day.minutes
-
-    val pager = rememberPagerState(
-        initialPage = weeks.indexOfFirst { week -> week.any { it.start == picked.startMillis } }.coerceAtLeast(0)
-    ) { weeks.size }
-    LaunchedEffect(weeks.size) { if (viewingToday) pager.scrollToPage(weeks.lastIndex) }
-    LaunchedEffect(jumping) {
-        if (jumping) {
-            weeks.indexOfFirst { week -> week.any { it.start == picked.startMillis } }.takeIf { it >= 0 }?.let { pager.scrollToPage(it) }
-            onJumped()
-        }
-    }
-    val week = weeks[pager.currentPage.coerceIn(weeks.indices)]
-
-    LaunchedEffect(picked.startMillis, week.first().start) {
-        if (!viewingToday) pastDays.load(ctx, picked.startMillis)
-        week.mapNotNull { it.day }.filter { it.startMillis != today.startMillis }
-            .forEach { pastDays.load(ctx, it.startMillis) }
-    }
-
-    var usual by remember(picked.startMillis) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(picked.startMillis, days) {
-        usual = try {
-            UsageHelper.getUsual(ctx, picked.startMillis)
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
-    }
-
-    val pickedApps = usageOn(picked).apps
-    val topApps = pickedApps.take(3)
-    val appColors = c.topAppColors
-
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 4.dp),
-                Arrangement.SpaceBetween) {
-                Text(
-                    when {
-                        viewingToday -> "Today"
-                        else -> "${picked.label}, ${picked.date}"
-                    },
-                    color = c.text2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
-                )
-                Text("Week total ${fmt(week.sumOf { slot -> slot.day?.let(::minutesOn) ?: 0L })}",
-                    color = c.text2, fontSize = 14.sp)
-            }
-        }
-
-        // Swipe sideways for earlier weeks; tap a day to see it.
-        item {
-            HorizontalPager(pager, Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = CARD_MARGIN)) { page ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
-                    weeks[page].forEach { slot ->
-                        val selected = slot.start == picked.startMillis
-                        Box(
-                            Modifier.weight(1f).height(48.dp)
-                                .semantics { contentDescription = slot.name + coverageNote(slot.coverage)?.let { ", ${it.lowercase()}" }.orEmpty() }
-                                .clip(CircleShape)
-                                .clickable(enabled = slot.day != null) { slot.day?.let(onPick) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(Modifier.size(38.dp).clip(CircleShape)
-                                .background(if (selected) c.pill else Color.Transparent),
-                                contentAlignment = Alignment.Center) {
-                                Text(slot.number, fontSize = 15.sp,
-                                    color = when {
-                                        selected -> c.text
-                                        slot.day == null -> c.text2.copy(alpha = 0.45f)
-                                        else -> c.text2
-                                    },
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                                CoverageMark(c, slot.coverage, Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp))
-                            }
-                        }
-                    }
-                }
-            }
-            val marks = week.map { it.coverage }.distinct().filter { it != Coverage.FULL }.sorted()
-            if (marks.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.Center, Alignment.CenterVertically) {
-                marks.forEach { mark ->
-                    CoverageMark(c, mark, Modifier.padding(start = 12.dp, end = 6.dp))
-                    Text(coverageNote(mark).orEmpty(), color = c.text2, fontSize = 13.sp)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-
-        item {
-            Card(c) {
-                CardTotal(c, fmt(minutesOn(picked)), "Total screen time")
-                val bars = week.map { slot ->
-                    val total = slot.day?.let(::minutesOn) ?: 0L
-                    val onDay = slot.day?.let { usageOn(it).apps }.orEmpty()
-                    val top = topApps.mapIndexed { i, app ->
-                        (onDay.firstOrNull { it.packageName == app.packageName }?.minutes ?: 0L) to appColors[i]
-                    }
-                    val rest = (total - top.sumOf { it.first }).coerceAtLeast(0)
-                    Bar(slot.letter, "${slot.name}, ${fmt(total)}", top + (rest to c.chartRest))
-                }
-                BarChart(c, bars, niceMinutes(bars.maxOf { it.total }), ::axisMinutes,
-                    selected = week.indexOfFirst { it.start == picked.startMillis },
-                    onPick = { i -> week[i].day?.let(onPick) })
-                Spacer(Modifier.height(10.dp))
-                TopApps(c, topApps, appColors, onOpenApp = { onOpenApp(it, picked.startMillis) },
-                    onViewAll = { onOpenDay(picked) })
-            }
-            Spacer(Modifier.height(14.dp))
-        }
-
-        val visits = usageOn(picked).visits
-        if (visits.isNotEmpty()) item {
-            TimelineCard(c, visits, topApps, picked.startMillis, onOpen = { onOpenTimeline(picked) })
-            Spacer(Modifier.height(14.dp))
-        }
-
-        item {
-            Card(c) {
-                val unlocks = usageOn(picked).unlocks
-                CardTotal(c, "$unlocks", if (unlocks == 1) "Unlock" else "Unlocks")
-                val bars = week.map { slot ->
-                    val count = slot.day?.let { usageOn(it).unlocks } ?: 0
-                    Bar(slot.letter, "${slot.name}, $count unlocks",
-                        listOf(count.toLong() to if (slot.start == picked.startMillis) c.accent else c.chartRest))
-                }
-                BarChart(c, bars, niceCount(bars.maxOf { it.total }), { "$it" }, height = 100.dp,
-                    selected = week.indexOfFirst { it.start == picked.startMillis },
-                    onPick = { i -> week[i].day?.let(onPick) })
-                Spacer(Modifier.height(16.dp))
-            }
-            Spacer(Modifier.height(14.dp))
-        }
-
-        val average = usual?.div(60_000) ?: 0L
-        val difference = minutesOn(picked) - average
-        val topCategory = pickedApps.groupBy { categoryOf(ctx, it.packageName) }
-            .maxByOrNull { e -> e.value.sumOf { it.millis } }?.key
-        val rows = buildList {
-            // A day with lost usage would always look like less.
-            if (average > 0 && picked.coverage == Coverage.FULL) add((if (viewingToday) "Compared with usual by now" else "Compared with the week before") to when {
-                difference > 0 -> "${fmt(difference)} more"
-                difference < 0 -> "${fmt(-difference)} less"
-                else -> "Same"
-            })
-            if (topCategory != null) add("Most used category" to topCategory.label)
-        }
-        if (rows.isNotEmpty()) item {
-            Card(c) {
-                rows.forEachIndexed { i, (label, value) ->
-                    if (i > 0) Divider(c)
-                    DetailRow(c, label, value)
-                }
-            }
-        }
-
-        val changes = weekChanges.orEmpty().filter { it.thisWeek >= 60_000 || it.lastWeek >= 60_000 }.take(5)
-        if (changes.isNotEmpty() && week.last().start >= today.startMillis) item {
-            CardLabel(c, "Compared with this time last week")
-            Card(c) {
-                changes.forEachIndexed { i, change ->
-                    if (i > 0) Divider(c)
-                    Row(Modifier.fillMaxWidth()
-                        .clickable { onOpenApp(DayAppUsage(change.label, change.packageName, 0), today.startMillis) }
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        AppIcon(change.packageName, change.label, c, Modifier.size(38.dp))
-                        Spacer(Modifier.width(16.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(change.label, color = c.text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${fmtTime(change.thisWeek)} this week", color = c.text2, fontSize = 13.sp)
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Text(changeText(change), color = c.text2, fontSize = 15.sp)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** What is said about a day that Serein couldn't record completely. */
-private fun coverageNote(coverage: Coverage) = when (coverage) {
-    Coverage.FULL -> null
-    Coverage.PARTLY -> "Partly recorded"
-    Coverage.NONE -> "Not recorded"
-}
-
-/** A dot for a day that was partly recorded, or an open one for a day that wasn't. */
-@Composable
-private fun CoverageMark(c: SchemeColors, coverage: Coverage, modifier: Modifier) {
-    val dot = modifier.size(5.dp)
-    when (coverage) {
-        Coverage.FULL -> {}
-        Coverage.PARTLY -> Box(dot.background(c.text2, CircleShape))
-        Coverage.NONE -> Box(dot.border(1.dp, c.text2, CircleShape))
-    }
-}
-
-private fun changeText(change: AppChange): String {
-    val difference = change.thisWeek / 60_000 - change.lastWeek / 60_000
-    return when {
-        difference > 0 -> "${fmt(difference)} more"
-        difference < 0 -> "${fmt(-difference)} less"
-        else -> "Same"
-    }
-}
-
-/** The three most used apps in their chart colors, then the way to the full list. */
-@Composable
-private fun TopApps(
-    c: SchemeColors,
-    apps: List<DayAppUsage>,
-    colors: List<Color>,
-    onOpenApp: (DayAppUsage) -> Unit,
-    onViewAll: () -> Unit
-) {
-    apps.forEachIndexed { i, app ->
-        Row(Modifier.fillMaxWidth().clickable { onOpenApp(app) }.padding(horizontal = 20.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(colors[i]))
-            Spacer(Modifier.width(12.dp))
-            AppIcon(app.packageName, app.label, c, Modifier.size(26.dp))
-            Spacer(Modifier.width(12.dp))
-            Text(app.label, color = c.text, fontSize = 15.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(12.dp))
-            Text(fmtTime(app.millis), color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        }
-    }
-    Spacer(Modifier.height(8.dp))
-    CardLink(c, "View all", onViewAll)
-}
-
-// ═══════════════════════════════════════════════════════════════
-// YEAR
-// ═══════════════════════════════════════════════════════════════
-
-@Composable
-private fun YearView(
-    c: SchemeColors,
-    todayMinutes: Long,
-    days: List<DaySummary>,
-    onOpenApp: (DayAppUsage) -> Unit,
-    onOpenPeriod: (String, PeriodUsage) -> Unit
-) {
-    val ctx = LocalContext.current
-    var history by remember { mutableStateOf<YearHistory?>(null) }
-    // Read again when today's total changes, not on every refresh.
-    LaunchedEffect(todayMinutes, days.size) {
-        history = try {
-            UsageHelper.getYears(ctx)
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { history ?: YearHistory(emptyList(), null) }
-    }
-    val loaded = history
-    if (loaded == null) {
-        Loading(c)
-    } else {
-        YearContent(c, loaded, days, onOpenApp, onOpenPeriod)
-    }
-}
-
-/** One year at a time. Tap a month to see only that month; tap it again for the whole year. */
-@Composable
-fun YearContent(
-    c: SchemeColors,
-    history: YearHistory,
-    days: List<DaySummary>,
-    onOpenApp: (DayAppUsage) -> Unit,
-    onOpenPeriod: (String, PeriodUsage) -> Unit
-) {
-    var pickedYear by rememberSaveable { mutableStateOf<Int?>(null) }
-    var pickedMonth by rememberSaveable { mutableStateOf<Int?>(null) }
-    val year = history.years.firstOrNull { it.year == pickedYear } ?: history.years.lastOrNull()
-    if (year == null) {
-        Text("Your history couldn't be read.", color = c.text2, fontSize = 16.sp, modifier = Modifier.padding(24.dp))
-        return
-    }
-    fun monthName(month: Int, pattern: String) =
-        SimpleDateFormat(pattern, Locale.getDefault()).format(GregorianCalendar(year.year, month, 1).time)
-
-    val month = pickedMonth
-    val title = if (month == null) "${year.year}" else monthName(month, "LLLL yyyy")
-    val usage = if (month == null) year.all else year.months[month]
-    val topApps = usage.apps.take(3)
-
-    // The year or month on screen, cut off at this moment if it isn't over yet.
-    val from = GregorianCalendar(year.year, month ?: 0, 1).timeInMillis
-    val end = (if (month == null) GregorianCalendar(year.year + 1, 0, 1) else GregorianCalendar(year.year, month + 1, 1)).timeInMillis
-    val now = System.currentTimeMillis()
-    val until = minOf(end, now)
-
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)) {
-        if (history.years.size > 1) item {
-            val at = history.years.indexOf(year)
-            fun goTo(index: Int): (() -> Unit)? = history.years.getOrNull(index)?.let { other ->
-                { pickedYear = other.year; pickedMonth = null }
-            }
-            Stepper(c, "${year.year}", "Previous year", "Next year", goTo(at - 1), goTo(at + 1))
-        }
-        item {
-            Card(c) {
-                CardTotal(c, fmt(usage.minutes), "Total screen time in $title")
-                val bars = year.months.mapIndexed { i, inMonth ->
-                    val top = topApps.mapIndexed { rank, app ->
-                        (inMonth.apps.firstOrNull { it.packageName == app.packageName }?.minutes ?: 0L) to c.topAppColors[rank]
-                    }
-                    Bar(monthName(i, "LLL").take(1), "${monthName(i, "LLLL")}, ${fmt(inMonth.minutes)}",
-                        top + (inMonth.minutes - top.sumOf { it.first } to c.chartRest))
-                }
-                BarChart(c, bars, niceMinutes(bars.maxOf { it.total }), ::axisMinutes, selected = month ?: -1,
-                    onPick = { i -> if (bars[i].total > 0) pickedMonth = i.takeIf { it != month } })
-                Spacer(Modifier.height(10.dp))
-                TopApps(c, topApps, c.topAppColors, onOpenApp, onViewAll = { onOpenPeriod(title, usage) })
-            }
-            Spacer(Modifier.height(14.dp))
-        }
-        item {
-            Card(c) {
-                DetailRow(c, "Share of $title on your phone",
-                    fmtShare(usage.millis, until - from) + if (end > now) " so far" else "")
-                // Days before the history starts count as phone-free above, so show the share without them too.
-                val start = history.firstDay
-                if (start != null && start > from && start < until) {
-                    Divider(c)
-                    DetailRow(c, "Counting from ${fmtDate(start)}", fmtShare(usage.millis, until - start))
-                }
-                val missing = days.count { it.coverage == Coverage.NONE && it.startMillis in from until end }
-                if (missing > 0) {
-                    Divider(c)
-                    DetailRow(c, "Not recorded", if (missing == 1) "1 day" else "$missing days")
-                }
-                Divider(c)
-                DetailRow(c, "Daily average", fmt(usage.dailyAverage))
-                if (month == null) {
-                    val busiest = year.months.indices.maxByOrNull { year.months[it].dailyAverage } ?: 0
-                    if (year.months[busiest].minutes > 0) {
-                        Divider(c)
-                        DetailRow(c, "Highest daily average",
-                            "${monthName(busiest, "LLLL")}, ${fmt(year.months[busiest].dailyAverage)}")
-                    }
-                }
-            }
-            val firstDay = history.firstDay
-            if (firstDay != null && year == history.years.first()) {
-                Text("Your history starts on ${fmtDate(firstDay)}. Averages only count days with usage.",
-                    color = c.text2, fontSize = 13.sp, lineHeight = 19.sp,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
-            }
-        }
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════
 // APP LIST
@@ -901,11 +472,13 @@ fun AppListScreen(
     total: Long,
     apps: List<DayAppUsage>?,
     onBack: () -> Unit,
-    onOpenApp: (DayAppUsage) -> Unit
+    onOpenApp: (DayAppUsage) -> Unit,
+    top: (@Composable () -> Unit)? = null
 ) {
     Column(Modifier.fillMaxSize()) {
         TitleBar(c, title, onBack)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+            if (top != null) item { top() }
             item {
                 Card(c) {
                     CardTotal(c, fmt(total), "Total screen time")
@@ -984,7 +557,7 @@ fun AppDetailScreen(
     day: DayUsage?,
     change: AppChange?,
     timer: AppTimer?,
-    onTimerSaved: () -> Unit,
+    onChanged: () -> Unit,
     onBack: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -1004,7 +577,11 @@ fun AppDetailScreen(
         totals = try { UsageHelper.getAppTotals(ctx, app.packageName) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
     }
     var settingTimer by remember { mutableStateOf(false) }
-    val saveTimer = rememberSetTimer(onTimerSaved)
+    val saveTimer = rememberSetTimer(onChanged)
+    var category by remember(app.packageName) { mutableStateOf<AppCategory?>(null) }
+    var choosingCategory by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(app.packageName) { category = UsageHelper.getCategory(ctx, app.packageName) }
     BackHandler { onBack() }
 
     val dayName = if (isToday) "today" else "on ${fmtDate(dayStart)}"
@@ -1014,7 +591,7 @@ fun AppDetailScreen(
         TitleBar(c, app.label, onBack)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                PillTabs(c, Period.values().map { it.label }, period.ordinal) { period = Period.values()[it] }
+                HorizonTabs(c, Period.values().map { it.label }, period.ordinal) { period = Period.values()[it] }
                 Spacer(Modifier.height(4.dp))
             }
 
@@ -1022,10 +599,10 @@ fun AppDetailScreen(
                 Card(c) {
                     if (period == Period.Day) {
                         CardTotal(c, if (day == null) "" else fmtTime(onDay?.millis ?: 0L), "Screen time $dayName")
-                        HourChart(c, hours.map { listOf(it to c.accent) })
+                        HourChart(c, hours.map { listOf(it to c.sun) })
                     } else {
                         CardTotal(c, daily?.let { fmt(it.sum()) } ?: "", period.caption)
-                        val bars = trendBars(daily ?: List(period.days) { 0L }, c.accent)
+                        val bars = trendBars(daily ?: List(period.days) { 0L }, c.sun)
                         BarChart(c, bars, niceMinutes(bars.maxOfOrNull { it.total } ?: 0L), ::axisMinutes,
                             axis = if (period != Period.Month) null else listOf(29, 22, 15, 7).map { ago ->
                                 SimpleDateFormat("d MMM", Locale.getDefault())
@@ -1041,6 +618,12 @@ fun AppDetailScreen(
                 Card(c) {
                     LinkRow(c, "App timer", if (timer == null) "Off" else "${fmt(timer.limitMinutes.toLong())} a day, " +
                         timeLeft(timer).replaceFirstChar { it.lowercase() }) { settingTimer = true }
+                    if (timer != null && timer.streak.best > 0) {
+                        Divider(c)
+                        DetailRow(c, "Days in a row under the limit", streakText(timer.streak))
+                    }
+                    Divider(c)
+                    LinkRow(c, "Category", category?.now?.label.orEmpty(), enabled = category != null) { choosingCategory = true }
                     if (change != null) {
                         Divider(c)
                         DetailRow(c, "Compared with last week", changeText(change))
@@ -1074,8 +657,6 @@ fun AppDetailScreen(
                             Divider(c)
                             DetailRow(c, "First recorded", fmtDate(it))
                         }
-                        Divider(c)
-                        DetailRow(c, "Category", categoryOf(ctx, app.packageName).label)
                     }
                 }
             }
@@ -1083,7 +664,13 @@ fun AppDetailScreen(
     }
     if (settingTimer) TimerDialog(c, app.label, timer?.limitMinutes ?: 0, onDismiss = { settingTimer = false }) { minutes ->
         settingTimer = false
-        saveTimer(app.packageName, app.label, minutes)
+        saveTimer(app.packageName, minutes)
+    }
+    val choice = category
+    if (choosingCategory && choice != null) CategoryDialog(c, app.label, choice, onDismiss = { choosingCategory = false }) { picked ->
+        choosingCategory = false
+        category = choice.copy(chosen = picked)
+        scope.launch { UsageHelper.setCategory(ctx, app.packageName, picked); onChanged() }
     }
 }
 
@@ -1106,7 +693,7 @@ fun SettingsScreen(
     val ctx = LocalContext.current
     Column(Modifier.fillMaxSize()) {
         TitleBar(c, "Settings")
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = underBar())) {
             item {
                 CardLabel(c, "Theme")
                 Card(c) {

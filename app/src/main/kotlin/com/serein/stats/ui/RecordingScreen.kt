@@ -18,6 +18,7 @@ import androidx.core.content.IntentCompat
 import com.serein.stats.data.Coverage
 import com.serein.stats.data.DaySummary
 import com.serein.stats.data.Recording
+import com.serein.theme.SchemeColors
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId

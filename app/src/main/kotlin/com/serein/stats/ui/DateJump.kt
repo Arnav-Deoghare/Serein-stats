@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.serein.stats.data.DaySummary
+import com.serein.theme.CARD_RADIUS
+import com.serein.theme.SchemeColors
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId

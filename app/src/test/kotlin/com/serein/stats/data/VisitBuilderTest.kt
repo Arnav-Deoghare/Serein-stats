@@ -26,6 +26,18 @@ class VisitBuilderTest {
     private fun visits(now: String) = builder.finish(at(now)).sortedBy { it.startedAt }
         .map { Triple(it.packageName, it.startedAt, it.millis / 1000) }
 
+    @Test fun `looking at the display without unlocking is a check`() {
+        log("10:00:00", DISPLAY_ON); log("10:00:05", DISPLAY_OFF)
+        // Unlocked, opened a call over the lock screen, and unlocked with a finger just before the display was on.
+        log("10:10:00", DISPLAY_ON); log("10:10:02", UNLOCKED); log("10:11:00", DISPLAY_OFF)
+        log("10:20:00", DISPLAY_ON); log("10:20:01", RESUMED, "phone"); log("10:22:00", DISPLAY_OFF)
+        log("10:30:00", UNLOCKED); log("10:30:01", DISPLAY_ON); log("10:31:00", DISPLAY_OFF)
+        log("10:40:00", DISPLAY_ON); log("10:41:00", SHUTDOWN); log("10:42:00", DISPLAY_OFF)
+        log("10:50:00", DISPLAY_ON)
+        assertEquals(listOf(at("10:00:00")), builder.checks)
+        assertEquals(2, builder.unlocks.size)
+    }
+
     @Test fun `one app after another`() {
         log("10:00:00", RESUMED, "a"); log("10:05:00", PAUSED, "a")
         log("10:05:00", RESUMED, "b"); log("10:05:01", STOPPED, "a"); log("10:06:00", PAUSED, "b")

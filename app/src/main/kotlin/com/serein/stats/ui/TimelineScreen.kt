@@ -18,6 +18,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.serein.stats.data.*
+import com.serein.theme.CARD_MARGIN
+import com.serein.theme.CARD_RADIUS
+import com.serein.theme.SchemeColors
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.ZoneId

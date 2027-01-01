@@ -47,6 +47,12 @@ abstract class HistoryTest {
         log(VisitBuilder.DISPLAY_OFF, at(daysAgo, hour, minutes), "android")
     }
 
+    /** The display comes on for a few seconds, and nobody unlocks the phone. */
+    protected fun logCheck(daysAgo: Long, hour: Int) {
+        log(VisitBuilder.DISPLAY_ON, at(daysAgo, hour), "android")
+        log(VisitBuilder.DISPLAY_OFF, at(daysAgo, hour) + 4_000, "android")
+    }
+
     private fun log(type: Int, at: Long, packageName: String) =
         usageLog().addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent()
             .setEventType(type).setTimeStamp(at).setPackage(packageName).setClass("Main").build())

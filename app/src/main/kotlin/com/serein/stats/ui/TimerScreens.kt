@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -23,26 +24,48 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.serein.stats.R
 import com.serein.stats.data.*
 import com.serein.stats.worker.Timers
+import com.serein.theme.CARD_RADIUS
+import com.serein.theme.SchemeColors
+import com.serein.theme.WaveBar
 import kotlinx.coroutines.launch
+
+fun streakText(streak: Streak) = when {
+    streak.days == streak.best -> "${streak.days}"
+    else -> "${streak.days}, best ${streak.best}"
+}
+
+/** What a timer is for: the app's icon, or a drawing for a category and for everything. */
+@Composable
+private fun TimerIcon(c: SchemeColors, target: String, label: String) {
+    val category = LimitTarget.categoryOf(target)
+    if (category == null && target != LimitTarget.TOTAL) AppIcon(target, label, c, Modifier.size(38.dp))
+    else Box(Modifier.size(38.dp).clip(CircleShape).background(c.pill), Alignment.Center) {
+        Icon(painterResource(category?.icon ?: R.drawable.ic_timer), contentDescription = null, tint = c.accent, modifier = Modifier.size(22.dp))
+    }
+}
 
 fun timeLeft(timer: AppTimer) = if (timer.left <= 0) "Limit reached" else "${fmtTime(timer.left)} left"
 
-/** Home > App timers. */
+/** Home > Timers. The one for everything has no page of its own, so tapping it changes the limit. */
 @Composable
-fun TimersCard(c: SchemeColors, timers: List<AppTimer>, canNotify: Boolean, onOpen: (AppTimer) -> Unit, onAdd: () -> Unit) {
+fun TimersCard(c: SchemeColors, timers: List<AppTimer>, canNotify: Boolean, onOpen: (AppTimer) -> Unit, onAdd: () -> Unit, onSaved: () -> Unit) {
     val ctx = LocalContext.current
+    var changingTotal by remember { mutableStateOf(false) }
+    val save = rememberSetTimer(onSaved)
     Card(c) {
         timers.forEach { timer ->
-            Row(Modifier.fillMaxWidth().clickable { onOpen(timer) }.padding(horizontal = 20.dp, vertical = 12.dp),
+            Row(Modifier.fillMaxWidth().clickable { if (timer.isTotal) changingTotal = true else onOpen(timer) }.padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                AppIcon(timer.packageName, timer.label, c, Modifier.size(38.dp))
+                TimerIcon(c, timer.target, timer.label)
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Row {
@@ -52,15 +75,14 @@ fun TimersCard(c: SchemeColors, timers: List<AppTimer>, canNotify: Boolean, onOp
                         Text(timeLeft(timer), color = c.text2, fontSize = 15.sp)
                     }
                     Spacer(Modifier.height(8.dp))
-                    val share = (timer.used / (timer.limitMinutes * 60_000f)).coerceIn(0f, 1f)
-                    Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(c.pill)) {
-                        Box(Modifier.fillMaxWidth(share).fillMaxHeight().clip(CircleShape).background(c.accent))
-                    }
+                    WaveBar(c, timer.used / (timer.limitMinutes * 60_000f))
+                    if (timer.streak.days > 1) Text("${timer.streak.days} days in a row under ${fmt(timer.limitMinutes.toLong())}",
+                        color = c.text2, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                 }
             }
             Divider(c)
         }
-        LinkRow(c, "Add a timer", if (timers.isEmpty()) "Get a warning when an app reaches a daily limit" else null, onClick = onAdd)
+        LinkRow(c, "Add a timer", if (timers.isEmpty()) "Get a warning when an app, a category or your whole day reaches a limit" else null, onClick = onAdd)
         if (timers.isNotEmpty() && !canNotify && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Divider(c)
             LinkRow(c, "Turn on notifications", "Serein can't warn you without them") {
@@ -69,17 +91,43 @@ fun TimersCard(c: SchemeColors, timers: List<AppTimer>, canNotify: Boolean, onOp
             }
         }
     }
+    if (changingTotal) TimerDialog(c, TOTAL_NAME, timers.firstOrNull { it.isTotal }?.limitMinutes ?: 0, onDismiss = { changingTotal = false }) { minutes ->
+        changingTotal = false
+        save(LimitTarget.TOTAL, minutes)
+    }
+}
+
+private const val TOTAL_NAME = "all screen time"
+
+/** The timer of a category, on the category's own page. */
+@Composable
+fun CategoryTimerCard(c: SchemeColors, category: Category, timer: AppTimer?, onSaved: () -> Unit) {
+    var changing by remember { mutableStateOf(false) }
+    val save = rememberSetTimer(onSaved)
+    Card(c) {
+        LinkRow(c, "Timer for this category", if (timer == null) "Off" else "${fmt(timer.limitMinutes.toLong())} a day, " +
+            timeLeft(timer).replaceFirstChar { it.lowercase() }) { changing = true }
+        if (timer != null && timer.streak.best > 0) {
+            Divider(c)
+            DetailRow(c, "Days in a row under the limit", streakText(timer.streak))
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    if (changing) TimerDialog(c, category.label, timer?.limitMinutes ?: 0, onDismiss = { changing = false }) { minutes ->
+        changing = false
+        save(LimitTarget.of(category), minutes)
+    }
 }
 
 /** Saves a limit, asking to send notifications when that is still needed. */
 @Composable
-fun rememberSetTimer(onSaved: () -> Unit): (packageName: String, label: String, minutes: Int) -> Unit {
+fun rememberSetTimer(onSaved: () -> Unit): (target: String, minutes: Int) -> Unit {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onSaved() }
-    return { packageName, label, minutes ->
+    return { target, minutes ->
         scope.launch {
-            Timers.set(ctx, packageName, label, minutes)
+            Timers.set(ctx, target, minutes)
             if (minutes > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !Timers.canNotify(ctx)) {
                 ask.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -139,49 +187,66 @@ private fun Wheel(c: SchemeColors, value: Int, labels: List<String>, onChange: (
     )
 }
 
-/** Chooses which app to time, from the ones used in the last week. */
+/** Chooses what to time: everything, a category, or an app used in the last week. */
 @Composable
-fun AddTimerScreen(c: SchemeColors, timed: Set<String>, onBack: () -> Unit, onSaved: () -> Unit) {
+fun AddTimerScreen(c: SchemeColors, timed: Set<String>, today: DayUsage, onBack: () -> Unit, onSaved: () -> Unit) {
     val ctx = LocalContext.current
     var apps by remember { mutableStateOf<List<CountedApp>?>(null) }
-    var picked by remember { mutableStateOf<CountedApp?>(null) }
+    // The target, and what the dialog calls it.
+    var picked by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(Unit) {
         apps = UsageHelper.getCountedApps(ctx).filter { it.counts && it.packageName !in timed }
     }
     BackHandler { onBack() }
-    val save = rememberSetTimer(onSaved)
+    // Leaves only once it's saved, because leaving stops what this screen is doing.
+    val save = rememberSetTimer { onSaved(); onBack() }
+
+    @Composable
+    fun Choice(target: String, label: String, name: String, used: Long) =
+        Row(Modifier.fillMaxWidth().clickable { picked = target to name }.padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            TimerIcon(c, target, label)
+            Spacer(Modifier.width(16.dp))
+            Text(label, color = c.text, fontSize = 16.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(12.dp))
+            Text(fmtTime(used), color = c.text2, fontSize = 15.sp)
+        }
 
     Column(Modifier.fillMaxSize()) {
         TitleBar(c, "Add a timer", onBack)
         val shown = apps
-        when {
-            shown == null -> Loading(c)
-            shown.isEmpty() -> EmptyNote(c, "Apps you use will show up here.")
-            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
-                item {
-                    Card(c) {
-                        shown.forEachIndexed { i, app ->
-                            if (i > 0) Divider(c)
-                            Row(Modifier.fillMaxWidth().clickable { picked = app }.padding(horizontal = 20.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                AppIcon(app.packageName, app.label, c, Modifier.size(38.dp))
-                                Spacer(Modifier.width(16.dp))
-                                Text(app.label, color = c.text, fontSize = 16.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Spacer(Modifier.width(12.dp))
-                                Text(fmtTime(app.today), color = c.text2, fontSize = 15.sp)
-                            }
-                        }
+        if (shown == null) Loading(c)
+        else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+            if (LimitTarget.TOTAL !in timed) item {
+                Card(c) { Choice(LimitTarget.TOTAL, "All screen time", TOTAL_NAME, today.millis) }
+            }
+            val categories = Category.values().filter { it != Category.OTHER && LimitTarget.of(it) !in timed }
+                .sortedByDescending { category -> today.apps.filter { it.category == category }.sumOf { it.millis } }
+            if (categories.isNotEmpty()) item {
+                CardLabel(c, "Categories")
+                Card(c) {
+                    categories.forEachIndexed { i, category ->
+                        if (i > 0) Divider(c)
+                        Choice(LimitTarget.of(category), category.label, category.label, today.apps.filter { it.category == category }.sumOf { it.millis })
+                    }
+                }
+            }
+            if (shown.isNotEmpty()) item {
+                CardLabel(c, "Apps")
+                Card(c) {
+                    shown.forEachIndexed { i, app ->
+                        if (i > 0) Divider(c)
+                        Choice(app.packageName, app.label, app.label, app.today)
                     }
                 }
             }
         }
     }
-    picked?.let { app ->
-        TimerDialog(c, app.label, 0, onDismiss = { picked = null }) { minutes ->
+    picked?.let { (target, name) ->
+        TimerDialog(c, name, 0, onDismiss = { picked = null }) { minutes ->
             picked = null
-            save(app.packageName, app.label, minutes)
-            onBack()
+            save(target, minutes)
         }
     }
 }

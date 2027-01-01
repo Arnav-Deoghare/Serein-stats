@@ -3,7 +3,10 @@ package com.serein.desktop.data
 import java.time.Instant
 import java.time.ZoneId
 
-/** A program. [id] is the name of its file, such as "chrome.exe", so it stays the same when the program updates. */
+/**
+ * A program. [id] stays the same when it updates: on Windows it's the name of its file, such as
+ * "chrome.exe", and on a Mac the id it gives itself, such as "com.google.Chrome".
+ */
 data class App(val id: String, val label: String, val path: String?)
 
 /** What the computer is doing at one moment. */
@@ -14,12 +17,48 @@ data class Sample(
     val displayOn: Boolean = true,
     /** Time since the last key press, click or mouse move. */
     val idleMillis: Long = 0,
-    /** A program is asking Windows to keep the display on, as video players, calls and games do. */
+    /** A program is asking the computer to keep the display on, as video players, calls and games do. */
     val watching: Boolean = false,
 )
 
 /** An app being in use from [startedAt] to [endedAt]. It never crosses midnight. */
 data class Visit(val appId: String, val startedAt: Long, val endedAt: Long, val millis: Long)
+
+/** When the time stops counting, which Settings can change. What was recorded before stays as it was. */
+data class PauseRules(
+    /** Minutes without a key press, click or mouse move, or null to never stop for that. */
+    val idleMinutes: Int? = 5,
+    /** A program keeping the display on counts as someone being there, however long nothing is touched. */
+    val watchingCounts: Boolean = true,
+    val whenLocked: Boolean = true,
+    val whenDisplayOff: Boolean = true,
+) {
+    /** Whether someone is using the computer, as far as these rules can tell. */
+    fun present(sample: Sample) = !(whenLocked && sample.locked) && !(whenDisplayOff && !sample.displayOn) &&
+        (idleMinutes == null || sample.idleMillis < idleMinutes * 60_000L || (watchingCounts && sample.watching))
+
+    companion object {
+        /** The choices in Settings. Null is never. */
+        val IDLE_CHOICES = listOf(1, 2, 5, 10, 15, 30, 60, null)
+    }
+}
+
+/**
+ * While the computer is locked, only the lock screen is in front. This puts back the app that
+ * was in front before, for when locked time counts.
+ */
+class AppBehindLock {
+    private var last: App? = null
+
+    fun of(sample: Sample): Sample {
+        if (sample.locked) return sample.copy(app = last)
+        // The lock screen can be in front a moment before the computer says that it's locked.
+        sample.app?.takeIf { it.id !in LOCK_SCREENS }?.let { last = it }
+        return sample
+    }
+
+    private companion object { val LOCK_SCREENS = setOf("lockapp.exe", "logonui.exe", "com.apple.loginwindow", "com.apple.ScreenSaver.Engine") }
+}
 
 interface VisitSink {
     fun save(app: App, visit: Visit)
@@ -29,11 +68,11 @@ interface VisitSink {
 /**
  * Turns a look at the computer every second into visits.
  *
- * An app counts while its window is in front, the computer is unlocked and the display is on. Unlike
- * a phone, a computer often stays on with nobody there, so it also stops counting after
- * [IDLE_LIMIT] without any input, unless a video, a call or a game is keeping the display on.
+ * An app counts while its window is in front and [rules] say that someone is there. Unlike a phone, a
+ * computer often stays on with nobody there, so those also look at how long ago it was touched. Time
+ * asleep never counts, because Serein doesn't run then.
  */
-class Recorder(private val sink: VisitSink, private val zone: () -> ZoneId = ZoneId::systemDefault) {
+class Recorder(private val sink: VisitSink, private val rules: () -> PauseRules = { PauseRules() }, private val zone: () -> ZoneId = ZoneId::systemDefault) {
     private class Open(val app: App, val startedAt: Long, var endedAt: Long, var millis: Long)
 
     private var open: Open? = null
@@ -58,7 +97,7 @@ class Recorder(private val sink: VisitSink, private val zone: () -> ZoneId = Zon
 
         open?.let { extend(it, now) }
 
-        val present = !sample.locked && sample.displayOn && (sample.idleMillis < IDLE_LIMIT || sample.watching)
+        val present = rules().present(sample)
         val app = sample.app.takeIf { present }
         if (open != null && open?.app?.id != app?.id) close()
         if (!present) joinable = null
@@ -115,7 +154,6 @@ class Recorder(private val sink: VisitSink, private val zone: () -> ZoneId = Zon
     }
 
     companion object {
-        const val IDLE_LIMIT = 5 * 60_000L
         private const val MAX_GAP = 10_000L
         private const val JOIN_GAP = 5_000L
         private const val SAVE_EVERY = 30_000L

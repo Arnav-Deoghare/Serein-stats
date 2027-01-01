@@ -1,62 +1,68 @@
 package com.serein.stats.ui
 
-import android.content.Context
-import android.content.pm.ApplicationInfo
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.serein.stats.R
+import com.serein.stats.data.AppCategory
+import com.serein.stats.data.Category
+import com.serein.theme.CARD_RADIUS
+import com.serein.theme.SchemeColors
 
-enum class Category(val label: String, val icon: Int) {
-    SOCIAL("Social", R.drawable.ic_category_social),
-    WORK("Productivity and finance", R.drawable.ic_category_work),
-    SHOPPING("Shopping and food", R.drawable.ic_category_shopping),
-    ENTERTAINMENT("Entertainment", R.drawable.ic_category_entertainment),
-    GAMES("Games", R.drawable.ic_category_games),
-    HEALTH("Health and fitness", R.drawable.ic_category_health),
-    TRAVEL("Travel", R.drawable.ic_category_travel),
-    READING("News and reading", R.drawable.ic_category_reading),
-    OTHER("Other", R.drawable.ic_category_other),
+val Category.icon get() = when (this) {
+    Category.SOCIAL -> R.drawable.ic_category_social
+    Category.WORK -> R.drawable.ic_category_work
+    Category.SHOPPING -> R.drawable.ic_category_shopping
+    Category.ENTERTAINMENT -> R.drawable.ic_category_entertainment
+    Category.GAMES -> R.drawable.ic_category_games
+    Category.HEALTH -> R.drawable.ic_category_health
+    Category.TRAVEL -> R.drawable.ic_category_travel
+    Category.READING -> R.drawable.ic_category_reading
+    Category.OTHER -> R.drawable.ic_category_other
 }
 
-private val KNOWN = mapOf(
-    Category.SOCIAL to listOf("com.whatsapp", "com.whatsapp.w4b", "com.instagram.android", "com.instagram.barcelona",
-        "com.twitter.android", "com.facebook.katana", "com.facebook.orca", "com.snapchat.android", "com.telegram.messenger",
-        "org.telegram.messenger", "org.thoughtcrime.securesms", "com.discord", "com.linkedin.android", "com.reddit.frontpage",
-        "com.pinterest", "com.google.android.apps.messaging", "com.samsung.android.messaging", "com.samsung.android.dialer",
-        "com.google.android.dialer", "com.google.android.apps.tachyon"),
-    Category.WORK to listOf("com.google.android.gm", "com.microsoft.teams", "com.microsoft.office.outlook", "com.slack", "com.Slack",
-        "us.zoom.videomeetings", "com.google.android.apps.meetings", "com.notion.id", "notion.id", "com.todoist",
-        "com.google.android.calendar", "com.samsung.android.calendar", "com.google.android.keep", "com.samsung.android.app.notes",
-        "com.google.android.apps.docs", "com.google.android.apps.docs.editors.docs", "com.google.android.apps.docs.editors.sheets",
-        "com.android.chrome", "com.sec.android.app.sbrowser", "org.mozilla.firefox", "com.brave.browser", "com.microsoft.emmx",
-        "com.openai.chatgpt", "com.anthropic.claude", "com.google.android.apps.bard", "com.github.android",
-        "com.phonepe.app", "net.one97.paytm", "com.google.android.apps.nbu.paisa.user", "in.org.npci.upiapp", "com.dreamplug.androidapp",
-        "com.zerodha.kite3", "com.nextbillion.groww"),
-    Category.SHOPPING to listOf("com.application.zomato", "in.swiggy.android", "com.grofers.customerapp", "com.zeptoconsumerapp",
-        "com.bigbasket.mobileapp", "in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping", "com.flipkart.android",
-        "com.myntra.android", "com.meesho.supply", "com.ril.ajio", "com.dominospizza"),
-    Category.ENTERTAINMENT to listOf("com.google.android.youtube", "com.netflix.mediaclient", "com.amazon.avod.thirdpartyclient",
-        "in.startv.hotstar", "com.jio.media.ondemand", "com.sonyliv", "tv.twitch.android.app", "com.spotify.music",
-        "com.google.android.apps.youtube.music", "com.google.android.music", "com.jio.media.jiobeats", "com.soundcloud.android",
-        "com.apple.android.music", "com.bt.bms"),
-    Category.HEALTH to listOf("com.google.android.apps.fitness", "com.sec.android.app.shealth", "com.samsung.android.shealth",
-        "com.headspace.android", "com.calm.android", "com.strava", "com.hevy"),
-    Category.TRAVEL to listOf("com.google.android.apps.maps", "com.waze", "com.ubercab", "com.olacabs.customer", "com.rapido.passenger",
-        "com.makemytrip", "cris.org.in.prs.ima", "com.ixigo.train.ixitrain", "com.airbnb.android", "com.booking"),
-    Category.READING to listOf("com.amazon.kindle", "com.google.android.apps.books", "com.medium.reader", "com.getpocket.queryandroid",
-        "com.google.android.apps.magazines"),
-).flatMap { (category, names) -> names.map { it to category } }.toMap()
-
-private val found = java.util.concurrent.ConcurrentHashMap<String, Category>()
-
-/** From the list above, or else the category the app itself declares to Android. Many apps declare none. */
-fun categoryOf(ctx: Context, packageName: String): Category = KNOWN[packageName] ?: found.getOrPut(packageName) {
-    val info = try { ctx.packageManager.getApplicationInfo(packageName, 0) } catch (e: Exception) { null }
-    when (info?.category) {
-        ApplicationInfo.CATEGORY_SOCIAL -> Category.SOCIAL
-        ApplicationInfo.CATEGORY_PRODUCTIVITY -> Category.WORK
-        ApplicationInfo.CATEGORY_AUDIO, ApplicationInfo.CATEGORY_VIDEO -> Category.ENTERTAINMENT
-        ApplicationInfo.CATEGORY_GAME -> Category.GAMES
-        ApplicationInfo.CATEGORY_MAPS -> Category.TRAVEL
-        ApplicationInfo.CATEGORY_NEWS -> Category.READING
-        else -> Category.OTHER
-    }
+/** Picks an app's category. Picking the one it would have anyway goes back to following the app. */
+@Composable
+fun CategoryDialog(c: SchemeColors, label: String, current: AppCategory, onDismiss: () -> Unit, onPick: (Category?) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.card,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(CARD_RADIUS),
+        title = { Text("Category for $label", color = c.text, fontSize = 19.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Category.values().forEach { category ->
+                    val picked = category == current.now
+                    Row(Modifier.fillMaxWidth()
+                        .selectable(picked, role = Role.RadioButton) { onPick(category.takeIf { it != current.usual }) }
+                        .padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(category.icon), contentDescription = null, tint = if (picked) c.accent else c.text2,
+                            modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(category.label, color = if (picked) c.accent else c.text, fontSize = 16.sp,
+                                fontWeight = if (picked) FontWeight.Bold else FontWeight.Normal)
+                            if (category == current.usual && current.chosen != null) Text("Usual category", color = c.text2, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel", fontSize = 16.sp) } }
+    )
 }

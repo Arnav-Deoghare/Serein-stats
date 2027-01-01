@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Shown for a moment while the app opens. Matches LightColors and DarkColors in Theme.kt. -->
-    <color name="window_background">#F1F1F3</color>
+    <!-- Shown for a moment while the app opens. Matches LightColors and DarkColors in shared/kotlin/com/serein/theme/Look.kt. -->
+    <color name="window_background">#E6EEF0</color>
 
     <!-- The evening sky behind the Serein mark, on the home screen and in the app. -->
     <color name="ic_launcher_background">#0F1C38</color>
@@ -12,8 +12,8 @@
     <color name="ic_launcher_background_slate">#1A2540</color>
     <color name="ic_launcher_background_forest">#163020</color>
 
-    <!-- The home screen widget. Matches LightColors and DarkColors in Theme.kt. -->
-    <color name="widget_card">#FCFCFE</color>
-    <color name="widget_text">#1B1B1D</color>
-    <color name="widget_text2">#6C6C72</color>
+    <!-- The home screen widget. Matches LightColors and DarkColors in shared/kotlin/com/serein/theme/Look.kt. -->
+    <color name="widget_card">#F9FCFC</color>
+    <color name="widget_text">#0F1C38</color>
+    <color name="widget_text2">#4C6276</color>
 </resources>

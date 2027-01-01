@@ -27,7 +27,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /**
- * Warns when an app gets close to its daily limit and again when it reaches it. It never blocks an app.
+ * Warns when an app, a category or the whole day gets close to its daily limit and again when it reaches it.
+ * It never blocks an app.
  *
  * Android doesn't tell apps like Serein when another app opens, so Serein looks at the usage log at the
  * earliest moment a limit could be reached. While the app is on screen that is exact. While it isn't,
@@ -71,15 +72,15 @@ object Timers {
     }
 
     /** Sets or removes a limit. What is already used up by then needs no warning, since it is on screen. */
-    suspend fun set(ctx: Context, packageName: String, label: String, minutes: Int) {
-        UsageHelper.setTimer(ctx, packageName, label, minutes)
+    suspend fun set(ctx: Context, target: String, minutes: Int) {
+        UsageHelper.setTimer(ctx, target, minutes)
         val timers = UsageHelper.getTimers(ctx)
-        timers.firstOrNull { it.packageName == packageName }?.let { remember(ctx, it, dueNow(it)) }
+        timers.firstOrNull { it.target == target }?.let { remember(ctx, it, dueNow(it)) }
         plan(ctx, timers)
     }
 
     // The day and the limit are part of what is remembered, so a new day or a new limit starts over.
-    private fun key(timer: AppTimer) = "timer_warned_${timer.packageName}"
+    private fun key(timer: AppTimer) = "timer_warned_${timer.target}"
     private fun stamp(timer: AppTimer) = "${LocalDate.now()} ${timer.limitMinutes} "
 
     private fun given(ctx: Context, timer: AppTimer): Warning {
@@ -129,14 +130,20 @@ object Timers {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "App timers", NotificationManager.IMPORTANCE_HIGH))
+            NotificationChannel(CHANNEL, "Timers", NotificationManager.IMPORTANCE_HIGH))
         val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val limit = fmt(timer.limitMinutes.toLong())
-        NotificationManagerCompat.from(ctx).notify(timer.packageName.hashCode(), NotificationCompat.Builder(ctx, CHANNEL)
+        val used = fmt(timer.used / MINUTE)
+        val usedText = when {
+            timer.isTotal -> "You've been on your phone for $used today."
+            timer.category != null -> "You've used these apps for $used today."
+            else -> "You've used it for $used today."
+        }
+        NotificationManagerCompat.from(ctx).notify(timer.target.hashCode(), NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_timer)
             .setContentTitle(if (warning == Warning.REACHED) "${timer.label} limit reached"
-                else "${fmt((timer.left + MINUTE - 1) / MINUTE)} left for ${timer.label}")
-            .setContentText(if (warning == Warning.REACHED) "You've used it for ${fmt(timer.used / MINUTE)} today. Your limit is $limit."
+                else "${fmt((timer.left + MINUTE - 1) / MINUTE)} left for ${if (timer.isTotal) "today" else timer.label}")
+            .setContentText(if (warning == Warning.REACHED) "$usedText Your limit is $limit."
                 else "Your limit is $limit a day.")
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

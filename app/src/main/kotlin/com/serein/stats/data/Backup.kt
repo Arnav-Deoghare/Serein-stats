@@ -2,6 +2,12 @@ package com.serein.stats.data
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.serein.devices.COMPUTER_BACKUP
+import com.serein.devices.PHONE_BACKUP
+import com.serein.devices.countedCsv
+import com.serein.devices.csvQuote
+import com.serein.devices.csvSplit
+import com.serein.devices.deviceCsv
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -40,11 +46,14 @@ object Backup {
                     zip.closeEntry()
                 }
 
-                file("serein.txt") { line -> line("Serein backup"); line("$FORMAT") }
+                file("serein.txt") { line -> line(PHONE_BACKUP); line("$FORMAT") }
+                file("device.csv") { line -> deviceCsv(thisDeviceName(ctx), thisDeviceKind(ctx), System.currentTimeMillis()).forEach(line) }
                 file("apps.csv") { line ->
                     line("id,package,name,counted")
-                    dao.apps().forEach { line("${it.id},${it.packageName},${quote(it.label)},${it.counted ?: ""}") }
+                    dao.apps().forEach { line("${it.id},${it.packageName},${csvQuote(it.label)},${it.counted ?: ""}") }
                 }
+                // Which apps are home screens is only known on this phone, so it's written down for other devices.
+                file("counted.csv") { line -> countedCsv(UsageHelper.whatCounts(ctx)).forEach(line) }
                 var visits = 0
                 file("visits.csv") { line ->
                     line("app_id,started_at,ended_at,on_screen_ms")
@@ -66,8 +75,25 @@ object Backup {
                 file("older_days.csv") { line ->
                     line("date,package,name,minutes")
                     dao.oldDays("0000", "9999").forEach {
-                        line("${it.date},${it.packageName},${quote(it.appLabel)},${it.durationMinutes}")
+                        line("${it.date},${it.packageName},${csvQuote(it.appLabel)},${it.durationMinutes}")
                     }
+                }
+                // Files that older versions of Serein don't know, and skip.
+                file("checks.csv") { line ->
+                    line("at")
+                    var page = dao.checksAfter(-1, PAGE)
+                    while (page.isNotEmpty()) {
+                        page.forEach { line("$it") }
+                        page = dao.checksAfter(page.last(), PAGE)
+                    }
+                }
+                file("categories.csv") { line ->
+                    line("package,category")
+                    dao.apps().forEach { if (it.category != null) line("${it.packageName},${it.category}") }
+                }
+                file("limits.csv") { line ->
+                    line("package_or_group,from,minutes_a_day")
+                    dao.limits().forEach { line("${it.target},${LocalDate.ofEpochDay(it.fromDay)},${it.minutes}") }
                 }
                 file("gaps.csv") { line ->
                     line("started_at,ended_at")
@@ -75,7 +101,10 @@ object Backup {
                 }
                 file("timers.csv") { line ->
                     line("package,name,minutes_a_day")
-                    dao.limits().forEach { line("${it.packageName},${quote(it.appLabel)},${it.dailyLimitMinutes}") }
+                    // The timers set now, for older versions. limits.csv has them too, and more.
+                    val names = dao.apps().associate { it.packageName to it.label }
+                    dao.limits().associateBy { it.target }.values.filter { it.minutes > 0 && !it.target.startsWith("@") }
+                        .forEach { line("${it.target},${csvQuote(names[it.target] ?: it.target)},${it.minutes}") }
                 }
                 // Written last, so a backup that was cut short can be told apart.
                 file("end.txt") { line -> line("$visits") }
@@ -99,7 +128,9 @@ object Backup {
                         val entry = zip.nextEntry ?: break
                         val reader = zip.bufferedReader()
                         if (entry.name == "serein.txt") {
-                            if (reader.readLine() != "Serein backup") break
+                            val title = reader.readLine()
+                            if (title == COMPUTER_BACKUP) throw BackupException("This backup is from a computer, so it can't be restored on a phone. You can add it under Home > All devices.")
+                            if (title != PHONE_BACKUP) break
                             if (reader.readLine().toInt() > FORMAT) throw BackupException("This backup is from a newer version of Serein. Update Serein first.")
                             recognised = true
                             continue
@@ -116,9 +147,22 @@ object Backup {
                             "gaps.csv" -> reader.rows(2) { page ->
                                 dao.addGaps(page.map { row -> Gap(row[0].toLong(), row[1].toLong()).also { require(it.endedAt > it.startedAt) } })
                             }
-                            // A timer already set on this phone stays as it is.
+                            "checks.csv" -> reader.rows(1) { page -> dao.addChecks(page.map { ScreenCheck(it[0].toLong()) }) }
+                            // What was chosen on this phone stays, and so does a category from a newer version.
+                            "categories.csv" -> reader.rows(2) { page ->
+                                val here = dao.apps().associateBy { it.packageName }
+                                page.forEach { (name, category) -> here[name]?.takeIf { it.category == null }?.let { dao.setCategory(it.id, category) } }
+                            }
+                            "limits.csv" -> reader.rows(3) { page ->
+                                restoreLimits(dao, page.map { Limit(it[0], LocalDate.parse(it[1]).toEpochDay(), it[2].toInt().also { m -> require(m in 0..1439) }) })
+                            }
+                            // From before limits.csv. Without the day they were set, they apply from today on.
                             "timers.csv" -> reader.rows(3) { page ->
-                                page.forEach { dao.addLimit(AppLimit(it[0], it[1], it[2].toInt().also { m -> require(m in 1..1439) })) }
+                                page.forEach { dao.addApp(AppRecord(packageName = it[0], label = it[1])) }
+                                val known = dao.limits().map { it.target }.toSet()
+                                page.filter { it[0] !in known }.forEach {
+                                    dao.setLimit(Limit(it[0], LocalDate.now().toEpochDay(), it[2].toInt().also { m -> require(m in 1..1439) }))
+                                }
                             }
                             "end.txt" -> expected = reader.readLine().toInt()
                         }
@@ -147,6 +191,12 @@ object Backup {
         val here = dao.apps().first { it.packageName == row[1] }
         if (here.counted == null && counted != null) dao.setCounted(here.id, counted)
         return here.id
+    }
+
+    /** A limit set on this phone stays as it is, so only what applied before the first one here is added. */
+    private suspend fun restoreLimits(dao: UsageDao, limits: List<Limit>) {
+        val first = dao.limits().groupBy { it.target }.mapValues { (_, here) -> here.minOf { it.fromDay } }
+        limits.filter { it.fromDay < (first[it.target] ?: Long.MAX_VALUE) }.forEach { dao.setLimit(it) }
     }
 
     private fun visit(row: List<String>, ids: Map<Long, Long>): Visit {
@@ -178,36 +228,15 @@ object Backup {
 
     // ── CSV ───────────────────────────────────────────────────
 
-    private fun quote(text: String) = "\"" + text.replace(Regex("[\\r\\n]+"), " ").replace("\"", "\"\"") + "\""
-
     /** Skips the header, then hands over the rows a page at a time. */
     private suspend fun BufferedReader.rows(columns: Int, use: suspend (List<List<String>>) -> Unit) {
         readLine()
         val page = ArrayList<List<String>>(PAGE)
         while (true) {
             val line = readLine() ?: break
-            page += split(line).also { require(it.size == columns) }
+            page += csvSplit(line).also { require(it.size == columns) }
             if (page.size == PAGE) { use(page); page.clear() }
         }
         if (page.isNotEmpty()) use(page)
-    }
-
-    private fun split(line: String): List<String> {
-        if ('"' !in line) return line.split(',')
-        val cells = mutableListOf<String>()
-        val cell = StringBuilder()
-        var quoted = false
-        var i = 0
-        while (i < line.length) {
-            val ch = line[i]
-            when {
-                ch == '"' && quoted && line.getOrNull(i + 1) == '"' -> { cell.append('"'); i++ }
-                ch == '"' -> quoted = !quoted
-                ch == ',' && !quoted -> { cells += cell.toString(); cell.clear() }
-                else -> cell.append(ch)
-            }
-            i++
-        }
-        return cells + cell.toString()
     }
 }
