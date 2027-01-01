@@ -8,6 +8,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21"
 }
 
+// iCloud marks the folders in Desktop and Documents, and macOS refuses to sign an app with such a mark.
+// So a Mac builds outside of them. run-mac.command reads the app from there.
+if (System.getProperty("os.name").startsWith("Mac")) {
+    layout.buildDirectory.set(File(System.getProperty("user.home"), "Library/Caches/Serein-build"))
+}
+
 dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)

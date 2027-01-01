@@ -19,7 +19,7 @@ echo "Using the JDK in $JDK"
 
 echo "Building Serein ..."
 bash ./gradlew -p desktop test createDistributable || fail "Build failed, see above. The installed Serein was left as it is."
-BUILT="desktop/build/compose/binaries/main/app/Serein.app"
+BUILT="$HOME/Library/Caches/Serein-build/compose/binaries/main/app/Serein.app"
 [ -d "$BUILT" ] || fail "The build didn't make $BUILT."
 
 FOLDER="/Applications"
