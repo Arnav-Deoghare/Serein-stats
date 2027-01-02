@@ -48,6 +48,7 @@ object Backup {
 
                 file("serein.txt") { line -> line(PHONE_BACKUP); line("$FORMAT") }
                 file("device.csv") { line -> deviceCsv(thisDeviceName(ctx), thisDeviceKind(ctx), System.currentTimeMillis()).forEach(line) }
+                file("identity.csv") { line -> OtherDevices.identity(ctx).forEach(line) }
                 file("apps.csv") { line ->
                     line("id,package,name,counted")
                     dao.apps().forEach { line("${it.id},${it.packageName},${csvQuote(it.label)},${it.counted ?: ""}") }

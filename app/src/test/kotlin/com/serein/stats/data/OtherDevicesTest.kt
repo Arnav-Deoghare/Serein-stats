@@ -14,7 +14,7 @@ import java.util.zip.ZipOutputStream
 
 /** The sums themselves are tested in the desktop project. This is about Android's side of it. */
 class OtherDevicesTest : HistoryTest() {
-    @After fun closeDevices() = OtherDevices.close()
+    @After fun closeDevices() { PhoneSync.close(); OtherDevices.close() }
 
     private fun fileOf(bytes: ByteArray) = Uri.fromFile(File.createTempFile("other", ".zip", ctx.cacheDir).apply { writeBytes(bytes) })
 
@@ -32,7 +32,7 @@ class OtherDevicesTest : HistoryTest() {
         val day = today.minusDays(3)
         val start = at(3, 9) + 10 * 60_000L
 
-        assertEquals("Added Desk, PC.", OtherDevices.add(ctx, fileOf(computerFile(start, start + 60 * 60_000L))))
+        assertEquals("Added Desk, PC.", OtherDevices.add(ctx, fileOf(computerFile(start, start + 60 * 60_000L))).message)
         val use = OtherDevices.load(ctx, day, day)
         assertEquals(listOf("This phone" to 30L, "Desk, PC" to 60L), use.devices.map { it.name to it.millis / 60_000 })
         assertEquals(listOf(90L, 20L, 70L), listOf(use.added, use.overlap.extra, use.once).map { it / 60_000 })
@@ -51,5 +51,8 @@ class OtherDevicesTest : HistoryTest() {
         assertEquals(mapOf("a.mail" to true, "x.home" to false), history.apps.associate { it.id to it.counted })
         assertEquals(thisDeviceName(ctx) to DeviceKind.PHONE, history.name to history.kind)
         assertEquals(2, history.visits.size)
+        // Other tests write backups too, so the number isn't always 1. The next one has to be one higher.
+        assertEquals(OtherDevices.store(ctx).ownId to OtherDevices.store(ctx).nextRevision() - 1, history.id to history.revision)
+        assertEquals("That file is from this device. Its time already counts here.", OtherDevices.add(ctx, fileOf(file)).message)
     }
 }

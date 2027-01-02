@@ -11,10 +11,12 @@ import com.serein.desktop.ui.Actions
 import com.serein.desktop.ui.SereinApp
 import com.serein.desktop.ui.TrayMenu
 import com.serein.desktop.ui.Widget
+import com.serein.desktop.sync.ComputerSync
 import com.serein.desktop.mac.IpadImport
 import com.serein.desktop.mac.IpadVisit
 import com.serein.desktop.mac.ipadAppName
 import com.serein.desktop.windows.Sites
+import com.serein.devices.Added
 import com.serein.devices.Device
 import com.serein.devices.DeviceApp
 import com.serein.devices.DeviceKind
@@ -65,6 +67,7 @@ fun main(args: Array<String>) {
     }, { shared.pauseRules }))
     val sites = Sites(folder)
     val ipad = if (onMac) ipadImport(store, devices.store) else null
+    val sync = ComputerSync(store, devices, recorders::save, removeIpad = { store.setSetting("ipad", "no"); ipad?.run(); devices.store.remove(IPAD_FROM_MAC) })
     Runtime.getRuntime().addShutdownHook(Thread { runCatching { recorders.stop() }; runCatching { store.close() }; runCatching { siteStore.close() }; runCatching { devices.close() } })
 
     // Counts the requests to open the window, so that one that is already open comes to the front.
@@ -101,6 +104,8 @@ fun main(args: Array<String>) {
         }
     }
 
+    sync.start()
+
     // The tray and the widget are there all day, and the window hardly ever. So Compose, which takes
     // far more memory than the rest of Serein, only starts once the window is opened.
     SwingUtilities.invokeLater {
@@ -125,7 +130,7 @@ fun main(args: Array<String>) {
 
     while (true) {
         opening.acquire()
-        showWindow(store, siteStore, devices, sites, recorders, shared, ipad) { opens }
+        showWindow(store, siteStore, devices, sites, recorders, shared, ipad, sync) { opens }
         // Requests from while it was open have been answered.
         opening.drainPermits()
         System.gc()   // Compose itself stays loaded until Serein is started again.
@@ -134,7 +139,7 @@ fun main(args: Array<String>) {
 
 /** Shows Serein's window until it's closed. [opens] changes when it has to come to the front. */
 private fun showWindow(store: Store, siteStore: Store, devices: OtherDevices, sites: Sites, recorders: Recorders, shared: SharedSettings,
-    ipad: IpadImport?, opens: () -> Int) =
+    ipad: IpadImport?, sync: ComputerSync, opens: () -> Int) =
     application(exitProcessOnExit = false) {
         Window(onCloseRequest = ::exitApplication, title = "Serein", icon = painterResource("serein.png"),
             state = rememberWindowState(width = 440.dp, height = 780.dp)) {
@@ -144,7 +149,7 @@ private fun showWindow(store: Store, siteStore: Store, devices: OtherDevices, si
                 // A Mac leaves the window of an app without a Dock icon behind the others.
                 if (onMac) Desktop.getDesktop().requestForeground(true)
             }
-            val actions = remember { DesktopActions(store, siteStore, devices, sites, recorders, shared, ipad, window) }
+            val actions = remember { DesktopActions(store, siteStore, devices, sites, recorders, shared, ipad, sync, window) }
             var now by remember { mutableStateOf(System.currentTimeMillis()) }
             LaunchedEffect(Unit) {
                 while (true) {
@@ -204,7 +209,7 @@ private class SharedSettings(private val store: Store) {
 }
 
 private class DesktopActions(private val store: Store, private val siteStore: Store, private val devices: OtherDevices, private val sites: Sites,
-    private val recorders: Recorders, private val shared: SharedSettings, private val ipad: IpadImport?, private val window: Frame) : Actions {
+    private val recorders: Recorders, private val shared: SharedSettings, private val ipad: IpadImport?, override val sync: ComputerSync, private val window: Frame) : Actions {
     override fun day(date: LocalDate) = store.day(date)
     override fun usedBy(moment: LocalDateTime) = store.usedBy(moment)
     override fun firstDay() = store.firstDay()
@@ -236,6 +241,7 @@ private class DesktopActions(private val store: Store, private val siteStore: St
 
     override fun bringIpad() {
         store.setSetting("ipad", "yes")
+        sync.ipadWanted()
         thread(isDaemon = true) { ipad?.run() }
     }
 
@@ -259,7 +265,7 @@ private class DesktopActions(private val store: Store, private val siteStore: St
         // Written next to it first, so a failure can't ruin an older backup with the same name.
         val part = File(file.path + ".part")
         return try {
-            val visits = part.outputStream().use { Backup.write(store, siteStore, it) }
+            val visits = part.outputStream().use { Backup.write(store, siteStore, it, devices = devices.store) }
             java.nio.file.Files.move(part.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             "Saved $visits visits to ${file.name}."
         } catch (e: Exception) {
@@ -281,11 +287,12 @@ private class DesktopActions(private val store: Store, private val siteStore: St
 
     override suspend fun allDevices(first: LocalDate, last: LocalDate) = withContext(Dispatchers.IO) { devices.load(first, last) }
     override fun firstDayElsewhere() = devices.store.firstDay()
-    override fun addDevice(): String? = pick(FileDialog.LOAD, "Add a backup from another device", "*.zip")?.let(devices::add)
+    override fun addDevice(): Added? = pick(FileDialog.LOAD, "Add a backup from another device", "*.zip")?.let(devices::add)
     override fun removeDevice(id: String) {
         // Otherwise the Mac would bring it back a moment later. Settings can turn it on again.
         if (id == IPAD_FROM_MAC) { store.setSetting("ipad", "no"); ipad?.run() }
         devices.store.remove(id)
+        sync.removed(id)
     }
 
     private fun pick(mode: Int, title: String, name: String): File? {

@@ -716,6 +716,10 @@ fun SettingsScreen(
                 }
             }
             item {
+                CardLabel(c, "Sync")
+                SyncCard(c)
+            }
+            item {
                 CardLabel(c, "Backup")
                 BackupCard(c, onRestored)
             }

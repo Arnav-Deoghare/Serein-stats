@@ -92,9 +92,12 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.appcompat)
     implementation(libs.work.runtime.ktx)
+    // For sync: signing in to Google, and Nook's key exchange.
+    implementation(libs.play.services.auth)
+    implementation(libs.tink.android)
     ksp(libs.room.compiler)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
-}
+}

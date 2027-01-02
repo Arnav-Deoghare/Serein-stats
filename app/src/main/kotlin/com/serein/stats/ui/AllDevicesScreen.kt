@@ -13,11 +13,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.serein.devices.Added
 import com.serein.devices.AllDevices
 import com.serein.devices.DeviceKind
 import com.serein.stats.data.OtherDevices
+import com.serein.stats.data.PhoneSync
 import com.serein.stats.data.thisDeviceKind
+import com.serein.sync.SyncState
 import com.serein.theme.SchemeColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,17 +36,22 @@ fun AllDevicesScreen(c: SchemeColors, firstHere: Long?, refresh: Any?, onBack: (
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
+    var question by remember { mutableStateOf<Added?>(null) }
     var version by remember { mutableStateOf(0) }
     var firstElsewhere by remember { mutableStateOf<LocalDate?>(null) }
-    LaunchedEffect(version) { firstElsewhere = OtherDevices.firstDay(ctx) }
+    val sync by remember { PhoneSync.control(ctx) }.state.collectAsState()
+    LaunchedEffect(Unit) { PhoneSync.syncIfOld(ctx) }
+    LaunchedEffect(version, sync.updated) { firstElsewhere = OtherDevices.firstDay(ctx) }
     BackHandler { onBack() }
 
     // Leaving the page must not stop a file halfway.
-    fun run(work: suspend () -> String) {
+    fun run(work: suspend () -> Added) {
         working = true
         scope.launch {
             withContext(NonCancellable) {
-                message = try { work() } catch (e: Exception) { "That didn't work. Try again." }
+                val added = try { work() } catch (e: Exception) { Added("That didn't work. Try again.") }
+                message = added.message
+                question = added.takeIf { it.answer != null }
                 working = false
                 version++
             }
@@ -58,10 +67,11 @@ fun AllDevicesScreen(c: SchemeColors, firstHere: Long?, refresh: Any?, onBack: (
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             AllDevices(c, today, listOfNotNull(first, firstElsewhere).minOrNull() ?: today,
                 here = if (thisDeviceKind(ctx) == DeviceKind.TABLET) "this tablet" else "this phone",
-                ::fmtTime, refresh = refresh to version, message, working,
+                ::fmtTime, refresh = Triple(refresh, version, sync.updated), message, working, syncing = sync.mode == SyncState.Mode.ON,
+                onAnswer = question?.answer?.takeIf { !working }?.let { answer -> { same -> run { withContext(Dispatchers.IO) { Added(answer(same)) } } } },
                 load = { from, to -> OtherDevices.load(ctx, from, to) },
                 onAdd = { pick.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
-                onRemove = { device -> run { OtherDevices.remove(ctx, device.id!!); "Removed ${device.name}." } })
+                onRemove = { device -> run { OtherDevices.remove(ctx, device.id!!); Added("Removed ${device.name}.") } })
         }
     }
 }

@@ -2,12 +2,14 @@ package com.serein.desktop.data
 
 import com.serein.devices.COMPUTER_BACKUP
 import com.serein.devices.DeviceKind
+import com.serein.devices.DeviceStore
 import com.serein.devices.PHONE_BACKUP
 import com.serein.devices.countedCsv
 import com.serein.devices.csvCell
 import com.serein.devices.csvQuote
 import com.serein.devices.csvSplit
 import com.serein.devices.deviceCsv
+import com.serein.devices.identityCsv
 import java.io.BufferedReader
 import com.serein.desktop.onMac
 import java.io.InputStream
@@ -28,8 +30,8 @@ class BackupException(message: String) : Exception(message)
 object Backup {
     private const val FORMAT = 1
 
-    /** Returns how many visits were written. */
-    fun write(store: Store, sites: Store, out: OutputStream, mac: Boolean = onMac): Int = store.transaction { sites.transaction {
+    /** Returns how many visits were written. [devices] knows this computer's id. */
+    fun write(store: Store, sites: Store, out: OutputStream, mac: Boolean = onMac, devices: DeviceStore? = null): Int = store.transaction { sites.transaction {
         ZipOutputStream(out.buffered()).use { zip ->
             val writer = zip.bufferedWriter()
             fun file(name: String, lines: Sequence<String>) {
@@ -45,6 +47,7 @@ object Backup {
             val siteVisits = visitsIn(sites)
             file("serein.txt", sequenceOf(COMPUTER_BACKUP, "$FORMAT", if (mac) "mac" else "windows"))
             file("device.csv", deviceCsv(computerName(), DeviceKind.COMPUTER, System.currentTimeMillis()))
+            if (devices != null) file("identity.csv", identityCsv(devices.ownId, devices.nextRevision()))
             file("apps.csv", sequenceOf("id,package,name,counted") +
                 store.apps().asSequence().map { "${it.key},${csvCell(it.id)},${csvQuote(it.label)},${it.counted ?: ""}" })
             file("counted.csv", countedCsv(store.apps().map { it.id to it.counts }))

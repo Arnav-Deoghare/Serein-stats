@@ -55,11 +55,12 @@ private val MOMENT = DateTimeFormatter.ofPattern("d MMM, HH:mm")
  * The page with screen time on every device, for the phone and the computer. Goes in a column that scrolls.
  * [here] is what to call this device in a sentence, [load] reads the days from one to another, and a new
  * [refresh] reads them again. [message] is what came of adding or removing a device.
+ * With [onAnswer] it asks whether two devices are the same. While [syncing], other devices come by themselves.
  */
 @Composable
 fun AllDevices(
     c: SchemeColors, today: LocalDate, firstDay: LocalDate, here: String, format: (Long) -> String, refresh: Any?,
-    message: String?, working: Boolean, load: suspend (LocalDate, LocalDate) -> AllUse, onAdd: () -> Unit, onRemove: (DeviceUse) -> Unit,
+    message: String?, working: Boolean, syncing: Boolean, onAnswer: ((Boolean) -> Unit)?, load: suspend (LocalDate, LocalDate) -> AllUse, onAdd: () -> Unit, onRemove: (DeviceUse) -> Unit,
 ) {
     var period by rememberSaveable { mutableStateOf(Period.DAY) }
     var back by rememberSaveable { mutableStateOf(0) }   // days or weeks before the current one
@@ -129,20 +130,28 @@ fun AllDevices(
         val most = use?.devices?.maxOfOrNull { it.millis }?.coerceAtLeast(1) ?: 1
         use?.devices?.forEachIndexed { i, device ->
             if (i > 0) Split(c)
-            DeviceRow(c, device, format, most, last, onRemove)
+            DeviceRow(c, device, format, most, last, syncing, onRemove)
         }
         if (use != null) Split(c)
         Column(Modifier.fillMaxWidth().clickable(enabled = !working, role = Role.Button, onClick = onAdd).padding(horizontal = 20.dp, vertical = 14.dp)) {
             Text(if (several) "Add or update a device" else "Add a device", color = if (working) c.text2 else c.accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text("On the other device, use Settings > Save a backup in Serein. Then pick that file here.", color = c.text2, fontSize = 13.sp, lineHeight = 18.sp)
+            Text((if (syncing) "Devices that sync show up by themselves. For one that doesn't, save a backup there and pick that file here."
+                else "Turn on Settings > Sync on both devices. Or use Settings > Save a backup on the other one, and pick that file here."), color = c.text2, fontSize = 13.sp, lineHeight = 18.sp)
         }
+        if (use != null && use.shared >= 60_000) Note(c, "${format(use.shared)} was in the history of two devices, such as after moving to a new phone. It counts once.")
         if (message != null) Note(c, message)
+        if (onAnswer != null) Row(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 6.dp)) {
+            listOf("The same" to true, "Another one" to false).forEach { (label, same) ->
+                Text(label, color = c.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable(role = Role.Button) { onAnswer(same) }.padding(horizontal = 12.dp, vertical = 12.dp))
+            }
+        }
     }
 }
 
 /** A device and its time. Another device's row opens to remove it. [last] is the last day on the page. */
 @Composable
-private fun DeviceRow(c: SchemeColors, device: DeviceUse, format: (Long) -> String, most: Long, last: LocalDate, onRemove: (DeviceUse) -> Unit) = key(device.id) {
+private fun DeviceRow(c: SchemeColors, device: DeviceUse, format: (Long) -> String, most: Long, last: LocalDate, syncing: Boolean, onRemove: (DeviceUse) -> Unit) = key(device.id) {
     var open by remember { mutableStateOf(false) }
     val asOf = device.asOf
     Column(Modifier.fillMaxWidth()
@@ -155,14 +164,14 @@ private fun DeviceRow(c: SchemeColors, device: DeviceUse, format: (Long) -> Stri
         }
         if (asOf != null) {
             val until = Instant.ofEpochMilli(asOf).atZone(ZoneId.systemDefault())
-            val update = if (device.id == IPAD_FROM_MAC) "The rest comes by itself, often hours later." else "Add a newer backup to update it."
+            val update = if (device.id == IPAD_FROM_MAC) "The rest comes by itself, often hours later." else if (syncing) "The rest comes the next time it syncs." else "Add a newer backup to update it."
             Text(if (until.toLocalDate() > last) "History up to ${MOMENT.format(until)}" else "Only up to ${MOMENT.format(until)}. $update",
                 color = c.text2, fontSize = 13.sp, lineHeight = 18.sp)
         }
         Spacer(Modifier.height(6.dp))
         ShareBar(c, device.millis.toFloat() / most)
     }
-    if (open) Text("Remove ${device.name} from here", color = c.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+    if (open) Text(if (syncing) "Remove ${device.name} from all devices" else "Remove ${device.name} from here", color = c.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onRemove(device) }.padding(horizontal = 20.dp, vertical = 14.dp))
 }
 

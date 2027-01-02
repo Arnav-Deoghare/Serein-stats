@@ -66,4 +66,8 @@ logs/
 # ── Sensitive / environment ───────────────────────────────────
 .env
 .env.*
-secrets.properties
+secrets.properties
+
+# ── Google sign-in for sync (each build brings its own) ───────
+google-client.json
+client_secret*.json

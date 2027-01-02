@@ -23,6 +23,8 @@ work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version
 junit = { group = "junit", name = "junit", version = "4.13.2" }
 robolectric = { group = "org.robolectric", name = "robolectric", version = "4.11.1" }
 androidx-test-core = { group = "androidx.test", name = "core", version = "1.5.0" }
+play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version = "21.2.0" }
+tink-android = { group = "com.google.crypto.tink", name = "tink-android", version = "1.15.0" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

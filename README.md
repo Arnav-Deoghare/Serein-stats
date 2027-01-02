@@ -4,7 +4,7 @@ A native Android screen-time and usage-analytics app, built with Kotlin and Jetp
 
 Serein is designed as a companion to **Zen Launcher**, syncing app-limit state via broadcast intents.
 
-All usage data stays on your device — no accounts, no servers. See [PRIVACY.md](PRIVACY.md).
+All usage data stays on your device — no Serein account, no servers. Optional [sync](#sync) goes encrypted through your own Google Drive. See [PRIVACY.md](PRIVACY.md).
 
 ## Install
 
@@ -59,11 +59,30 @@ Serein looks for new iPad time every 15 minutes, but Apple often sends it hours 
 
 - **Include all devices** switches the big total between every device added up and only the one you're on.
 - **Overlap counted once** is the same total without counting a moment twice. If you use the PC for an hour with the phone on for 20 minutes of it, that's 1 h 20 m added up and 1 h here, with 20 m noted as the overlap left out.
-- **Add a device** takes a backup file from Serein on the other device. Pick a newer file later to update it. Serein recognises the device by its visits, so nothing counts twice. Each device says how far its history goes.
-- On a Mac, [the iPad](#serein-for-mac) is added by itself. It can't be added to the PC or phone yet.
-- Serein sends nothing between devices. You move the file yourself, such as with Quick Share or a cable.
+- **Add a device** takes a backup file from Serein on the other device. Pick a newer file later to update it. Each install has its own random id in its backups, so nothing counts twice. If a backup looks like a device you already have but its id doesn't match, Serein asks whether it's the same one. Each device says how far its history goes.
+- On a Mac, [the iPad](#serein-for-mac) is added by itself. Sync brings it to the PC and phone.
+- Without [sync](#sync), Serein sends nothing between devices. You move the file yourself, such as with Quick Share or a cable.
 
 Other devices' history is in `devices.db`, apart from this device's own, and isn't part of its backups. The code is in `shared/kotlin/com/serein/devices/` and both apps compile it.
+
+## Sync
+
+**Settings → Sync** keeps All devices up to date by itself, through a hidden folder in your own Google Drive. It's off until you turn it on. Files are encrypted before they leave the device, so Google can't read them. Websites aren't synced.
+
+1. On the first device, press **Turn on sync** and sign in to Google.
+2. There, press **Add a device** to get a code. It works for 10 minutes, while Serein stays open.
+3. On the next device, turn on sync with the same Google account and type the code.
+
+Computers sync every 15 minutes, the phone about once an hour, and both when you open All devices. Removing a device in All devices removes it everywhere.
+
+**Setting it up in a build of your own**: Serein needs a Google Cloud project, which is free. People who install a build from you don't need one.
+
+1. Create a project, enable the **Google Drive API**, and set up **Google Auth Platform** as External with the scope `https://www.googleapis.com/auth/drive.appdata`.
+2. On its Branding page, fill in the home page, privacy policy and authorized domain, or **Publish app** stays grey. Then publish it. In Testing, Google signs everyone out after 7 days.
+3. Create a **Desktop app** client, download its JSON and save it as `desktop/src/main/resources/google-client.json` before you build. Git ignores that file. Each computer that builds Serein needs it.
+4. Create an **Android** client with the package name `com.serein.stats` and the SHA-1 of the key that signs your build (`gradlew :app:signingReport`). A debug build and a release build each need their own.
+
+The code is in `shared/kotlin/com/serein/sync/`, which both apps compile: `Crypto.kt` has the pairing code and encryption, `Folder.kt` talks to Drive, and `Syncer.kt` decides what to send and fetch.
 
 ## Features
 
@@ -185,4 +204,4 @@ Pull requests are only built and tested. The base version is `versionName` in `a
 
 ## License
 
-Not yet specified.
+Not yet specified.

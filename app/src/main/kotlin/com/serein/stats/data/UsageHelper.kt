@@ -10,8 +10,16 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.room.withTransaction
+import com.serein.devices.DeviceApp
+import com.serein.devices.DeviceDay
+import com.serein.devices.DeviceVisit
 import com.serein.devices.Span
 import com.serein.devices.Use
+import com.serein.sync.Month
+import com.serein.sync.SentHistory
+import com.serein.sync.monthOf
+import com.serein.sync.monthRange
+import com.serein.sync.monthStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -389,6 +397,26 @@ object UsageHelper {
         val total = dao.dayTotals(apps.hiddenIds).filter { it.day >= first.toEpochDay() && it.day < end.toEpochDay() }.sumOf { it.millis }
         val spans = dao.visitsBetween(startOf(first), startOf(end)).filter { it.appId !in apps.hidden }.map { Span(it.startedAt, it.endedAt, it.millis) }
         Use(spans, maxOf(0, total - spans.sumOf { it.millis }))
+    }
+
+    /** This phone's history as other devices get it, or null if there is none yet. */
+    suspend fun getHistory(ctx: Context, id: String): SentHistory? = withContext(Dispatchers.IO) {
+        val dao = AppDatabase.get(ctx).usageDao()
+        val old = listOfNotNull(dao.firstOldDay(), dao.lastOldDay()).map(LocalDate::parse)
+        val visits = listOfNotNull(dao.firstVisit(), dao.lastVisit())
+        val months = visits.map(::monthOf) + old.map { monthOf(it.toEpochDay() * 86_400_000L) }
+        if (months.isEmpty()) return@withContext null
+        val apps = loadApps(ctx)
+        val names = apps.all.associate { it.id to it.packageName }
+        // Android's log was read up to here, so nothing is missing before it, also when the phone wasn't used.
+        val asOf = dao.syncState()?.readAt ?: visits.maxOrNull() ?: startOf(old.max())
+        SentHistory(id, thisDeviceName(ctx), thisDeviceKind(ctx), asOf,
+            apps.all.sortedBy { it.packageName }.map { DeviceApp(it.packageName, it.label, it.id !in apps.hidden) }, months.min()..months.max()) { month ->
+            val at = monthRange(month)
+            Month(dao.visitsBetween(at.first, at.last + 1).map { DeviceVisit(names.getValue(it.appId), it.startedAt, it.endedAt, it.millis) },
+                dao.oldDays(monthStart(month).toString(), monthStart(month + 1).minusDays(1).toString())
+                    .map { DeviceDay(it.packageName, LocalDate.parse(it.date).toEpochDay(), it.durationMinutes * 60_000) })
+        }
     }
 
     /** When each visit between two times started. */

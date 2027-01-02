@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import com.serein.devices.Added
 import com.serein.devices.AllUse
 import com.serein.devices.DeviceException
 import com.serein.devices.DeviceKind
@@ -12,6 +13,7 @@ import com.serein.devices.DeviceReader
 import com.serein.devices.DeviceStore
 import com.serein.devices.Sql
 import com.serein.devices.allUse
+import com.serein.devices.identityCsv
 import com.serein.devices.import
 import com.serein.devices.readHistory
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +32,7 @@ object OtherDevices {
     @Volatile private var store: DeviceStore? = null
 
     /** In a folder that Android leaves out of its own backup, because the other devices have this history themselves. */
-    private fun store(ctx: Context): DeviceStore = store ?: synchronized(this) {
+    internal fun store(ctx: Context): DeviceStore = store ?: synchronized(this) {
         store ?: DeviceStore(AndroidSql(File(ctx.noBackupFilesDir, "devices.db"))).also { store = it }
     }
 
@@ -42,28 +44,34 @@ object OtherDevices {
 
     suspend fun firstDay(ctx: Context): LocalDate? = withContext(Dispatchers.IO) { store(ctx).firstDay() }
 
-    /** Adds the backup at [uri]. Returns what to tell the person. */
-    suspend fun add(ctx: Context, uri: Uri): String = withContext(Dispatchers.IO) {
+    /** For a backup: this phone's id, and a number higher than the last one. */
+    internal fun identity(ctx: Context) = store(ctx).let { identityCsv(it.ownId, it.nextRevision()) }
+
+    /** Adds the backup at [uri]. Returns what to tell or ask the person. */
+    suspend fun add(ctx: Context, uri: Uri): Added = withContext(Dispatchers.IO) {
         try {
             val input = ctx.contentResolver.openInputStream(uri) ?: throw DeviceException("That file couldn't be opened.")
             val history = input.use { readHistory(it) }
             val starts = UsageHelper.getStarts(ctx, history.visits.minOfOrNull { it.startedAt } ?: 0, history.visits.maxOfOrNull { it.startedAt } ?: 0)
             store(ctx).import(history) { _, _ -> starts }
         } catch (e: DeviceException) {
-            e.message.orEmpty()
+            Added(e.message.orEmpty())
         } catch (e: java.io.IOException) {
-            "That file couldn't be opened."
+            Added("That file couldn't be opened.")
         }
     }
 
-    suspend fun remove(ctx: Context, id: String) = withContext(Dispatchers.IO) { store(ctx).remove(id) }
+    suspend fun remove(ctx: Context, id: String) = withContext(Dispatchers.IO) {
+        store(ctx).remove(id)
+        PhoneSync.removed(ctx, id)
+    }
 
     /** For tests, which each start with their own database. */
     @androidx.annotation.VisibleForTesting
     fun close() = synchronized(this) { store?.close(); store = null }
 }
 
-private class AndroidSql(file: File) : Sql {
+internal class AndroidSql(file: File) : Sql {
     private val db = SQLiteDatabase.openOrCreateDatabase(file, null)
 
     override fun run(sql: String, vararg values: Any?) = db.execSQL(sql, values)

@@ -74,8 +74,11 @@ fun overlapOf(devices: List<List<Span>>): Overlap {
 /** One device's part of the total. [asOf] is null for the device you're looking at, which is always up to date. */
 class DeviceUse(val id: String?, val name: String, val kind: DeviceKind, val millis: Long, val untimed: Long, val asOf: Long?, val spans: List<Span>)
 
-/** Screen time on all devices. The one you're looking at comes first. */
-class AllUse(val devices: List<DeviceUse>, val overlap: Overlap) {
+/**
+ * Screen time on all devices. The one you're looking at comes first.
+ * [shared] is what two devices both had in their history, such as after moving to a new phone. It's only in one of them here.
+ */
+class AllUse(val devices: List<DeviceUse>, val overlap: Overlap, val shared: Long = 0) {
     val here get() = devices.first()
     /** Every device added up, so an hour on two at once is two hours. */
     val added = devices.sumOf { it.millis }
@@ -92,16 +95,30 @@ suspend fun allUse(readers: List<DeviceReader>, first: LocalDate, last: LocalDat
     val untimed = LongArray(readers.size)
     var extra = 0L
     var atOnce = 0L
+    var shared = 0L
     var spans = readers.map { emptyList<Span>() }
     var from = first
     while (from <= last) {
         val end = minOf(from.plusDays(31), last.plusDays(1))
-        val uses = readers.map { it.read(from, end) }
+        val seen = if (readers.size > 1) HashSet<Pair<Long, Long>>() else null
+        val uses = readers.map { reader ->
+            val use = reader.read(from, end)
+            if (seen == null) use else {
+                // A history can be copied to a new phone. A visit with the same start and end, to the millisecond, is that one.
+                val (again, new) = use.spans.partition { (it.startedAt % QUARTER != 0L || it.endedAt % QUARTER != 0L) && it.startedAt to it.endedAt in seen }
+                new.forEach { seen += it.startedAt to it.endedAt }
+                shared += again.sumOf { it.millis }
+                if (again.isEmpty()) use else Use(new, use.untimed)
+            }
+        }
         uses.forEachIndexed { i, use -> millis[i] += use.millis; untimed[i] += use.untimed }
         overlapOf(uses.map { it.spans }).let { extra += it.extra; atOnce += it.atOnce }
         // Only needed to draw a single day.
         if (first == last) spans = uses.map { it.spans }
         from = end
     }
-    return AllUse(readers.mapIndexed { i, it -> DeviceUse(it.id, it.name, it.kind, millis[i], untimed[i], it.asOf, spans[i]) }, Overlap(extra, atOnce))
+    return AllUse(readers.mapIndexed { i, it -> DeviceUse(it.id, it.name, it.kind, millis[i], untimed[i], it.asOf, spans[i]) }, Overlap(extra, atOnce), shared)
 }
+
+/** Visits are cut at midnight, so an edge right on a quarter of an hour says nothing. */
+private const val QUARTER = 15 * 60_000L

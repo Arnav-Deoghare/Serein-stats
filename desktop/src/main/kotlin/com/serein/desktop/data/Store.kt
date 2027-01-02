@@ -1,7 +1,13 @@
 package com.serein.desktop.data
 
+import com.serein.devices.DeviceDay
+import com.serein.devices.DeviceVisit
 import com.serein.devices.Span
 import com.serein.devices.Use
+import com.serein.sync.Month
+import com.serein.sync.monthOf
+import com.serein.sync.monthRange
+import com.serein.sync.monthStart
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
@@ -198,6 +204,29 @@ class Store(file: File?, windows: File? = file?.resolveSibling("windows.db"), pr
             if (it.getLong(1) in counted) Span(it.getLong(2), it.getLong(3), it.getLong(4)) else null
         }.filterNotNull()
         return Use(spans, maxOf(0, total - spans.sumOf { it.millis }))
+    }
+
+    /** Everything in one month, for other devices. */
+    @Synchronized
+    fun month(month: Int): Month {
+        val ids = apps().associate { it.key to it.id }
+        val at = monthRange(month)
+        val visits = query("SELECT appId, startedAt, endedAt, millis FROM visits WHERE startedAt BETWEEN ? AND ?", at.first, at.last) {
+            DeviceVisit(ids.getValue(it.getLong(1)), it.getLong(2), it.getLong(3), it.getLong(4))
+        }
+        val old = query("SELECT packageName, date, durationMinutes FROM daily_usage WHERE date >= ? AND date < ?", monthStart(month).toString(), monthStart(month + 1).toString()) {
+            DeviceDay(it.getString(1), LocalDate.parse(it.getString(2)).toEpochDay(), it.getLong(3) * 60_000)
+        }
+        return Month(visits, old)
+    }
+
+    /** The first and last month with anything in it, and the last moment that was recorded. */
+    @Synchronized
+    fun months(): Pair<IntRange, Long>? {
+        val visits = query("SELECT MIN(startedAt), MAX(startedAt), MAX(endedAt) FROM visits") { row -> (1..3).map { row.getLong(it) }.takeIf { !row.wasNull() } }.single()
+        val old = query("SELECT MIN(date), MAX(date) FROM daily_usage") { listOfNotNull(it.getString(1), it.getString(2)) }.single().map { startOf(LocalDate.parse(it)) }
+        val ends = visits.orEmpty().take(2).map(::monthOf) + old.map { monthOf(it + 12 * 3_600_000L) }
+        return if (ends.isEmpty()) null else ends.min()..ends.max() to (visits?.get(2) ?: old.max())
     }
 
     /** When each visit between two times started. */

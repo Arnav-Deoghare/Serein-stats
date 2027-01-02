@@ -28,8 +28,12 @@ import com.serein.desktop.mac.IpadStatus
 import com.serein.desktop.onMac
 import com.serein.desktop.thisComputer
 import com.serein.desktop.windows.Sites
+import com.serein.desktop.sync.ComputerSync
+import com.serein.devices.Added
 import com.serein.devices.AllDevices
 import com.serein.devices.AllUse
+import com.serein.sync.SyncRows
+import com.serein.sync.SyncState
 import com.serein.theme.ColorScheme
 import com.serein.theme.BigTotals
 import com.serein.theme.HalfMark
@@ -88,8 +92,10 @@ interface Actions {
     /** The first day with anything on another device. */
     fun firstDayElsewhere(): LocalDate?
     /** Shows a file picker for another device's backup, like the two above. */
-    fun addDevice(): String?
+    fun addDevice(): Added?
     fun removeDevice(id: String)
+    /** Null in tests and previews. */
+    val sync: ComputerSync? get() = null
 }
 
 private val TABS = listOf(Tab("Home", Icons.Home), Tab("Week", Icons.Week), Tab("Settings", Icons.Settings))
@@ -167,11 +173,16 @@ private fun HomeScreen(c: SchemeColors, actions: Actions, today: LocalDate, now:
 private fun DevicesScreen(c: SchemeColors, actions: Actions, today: LocalDate, now: Long, onBack: () -> Unit) = Screen(c, "All devices", onBack) {
     var message by remember { mutableStateOf<String?>(null) }
     var version by remember { mutableStateOf(0) }
+    var question by remember { mutableStateOf<Added?>(null) }
+    fun tell(added: Added) { message = added.message; question = added.takeIf { it.answer != null }; version++ }
+    val sync = actions.sync?.control?.state?.collectAsState()?.value
+    LaunchedEffect(Unit) { actions.sync?.syncNow(onlyIfOld = true) }
     val first = remember(today, version) { listOfNotNull(actions.firstDay(), actions.firstDayElsewhere()).minOrNull() ?: today }
-    AllDevices(c, today, first, here = thisComputer.replaceFirstChar { it.lowercase() }, ::fmtTime, refresh = now to version, message, working = false,
+    AllDevices(c, today, first, here = thisComputer.replaceFirstChar { it.lowercase() }, ::fmtTime, refresh = Triple(now, version, sync?.updated), message, working = false, syncing = sync?.mode == SyncState.Mode.ON,
+        onAnswer = question?.answer?.let { answer -> { same -> tell(Added(answer(same))) } },
         load = actions::allDevices,
-        onAdd = { actions.addDevice()?.let { message = it; version++ } },
-        onRemove = { actions.removeDevice(it.id!!); message = "Removed ${it.name}."; version++ })
+        onAdd = { actions.addDevice()?.let(::tell) },
+        onRemove = { actions.removeDevice(it.id!!); tell(Added("Removed ${it.name}.")) })
 }
 
 /** An app's time on [date]. A browser's row opens a list of its websites. */
@@ -326,6 +337,11 @@ private fun SettingsScreen(c: SchemeColors, actions: Actions, now: Long, theme: 
         }
     }
     PauseSettings(c, actions)
+
+    actions.sync?.let { sync ->
+        CardLabel(c, "Sync")
+        Card(c) { SyncRows(c, sync.control.state.collectAsState().value, sync) }
+    }
 
     var message by remember { mutableStateOf<String?>(null) }
     var apps by remember { mutableStateOf(actions.apps()) }

@@ -2,6 +2,7 @@ package com.serein.desktop.data
 
 import com.serein.desktop.onMac
 import com.serein.desktop.thisComputer
+import com.serein.devices.Added
 import com.serein.devices.AllUse
 import com.serein.devices.DeviceException
 import com.serein.devices.DeviceKind
@@ -31,13 +32,13 @@ class OtherDevices(private val own: Store, file: File?, zone: () -> ZoneId = Zon
         return allUse(listOf(here) + store.devices().map { DeviceReader(it.id, it.name, it.kind, it.asOf) { from, end -> store.use(it.id, from, end) } }, first, last)
     }
 
-    /** Adds the backup in [file]. Returns what to tell the person. */
-    fun add(file: File): String = try {
+    /** Adds the backup in [file]. Returns what to tell or ask the person. */
+    fun add(file: File): Added = try {
         store.import(file.inputStream().use { readHistory(it) }, own::starts)
     } catch (e: DeviceException) {
-        e.message.orEmpty()
+        Added(e.message.orEmpty())
     } catch (e: java.io.IOException) {
-        "That file couldn't be opened."
+        Added("That file couldn't be opened.")
     }
 
     override fun close() = store.close()

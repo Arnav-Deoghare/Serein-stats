@@ -36,12 +36,13 @@ class DevicesTest {
 
     /** A phone's backup. [visits] are (day, minute, length) of app 1; app 2 is the home screen. */
     private fun phoneFile(vararg visits: Triple<LocalDate, Int, Int>, name: String? = "Pixel 8", savedAt: Long = at(day, 1200), counted: Boolean = true,
-                          old: List<String> = emptyList(), home: Triple<LocalDate, Int, Int>? = null, count: Int? = null, title: String = "Serein backup"): ByteArray {
+                          old: List<String> = emptyList(), id: String? = null, revision: Long = 1, home: Triple<LocalDate, Int, Int>? = null, count: Int? = null, title: String = "Serein backup"): ByteArray {
         val rows = visits.map { 1 to it } + listOfNotNull(home).map { 2 to it }
         return ByteArrayOutputStream().also { out -> ZipOutputStream(out).use { zip ->
             fun file(name: String, vararg lines: String) { zip.putNextEntry(ZipEntry(name)); zip.write(lines.joinToString("\n").toByteArray()); zip.closeEntry() }
             file("serein.txt", title, "1")
             if (name != null) file("device.csv", "name,kind,saved_at", "\"$name\",PHONE,$savedAt")
+            if (id != null) file("identity.csv", "id,revision", "$id,$revision")
             file("apps.csv", "id,package,name,counted", "1,a.video,\"Video, and more\",", "2,x.home,\"Home\",")
             if (counted) file("counted.csv", "package,counts", "a.video,true", "x.home,false")
             file("visits.csv", "app_id,started_at,ended_at,on_screen_ms", *rows.map { (app, v) -> "$app,${at(v.first, v.second)},${at(v.first, v.second + v.third)},${v.third * minute}" }.toTypedArray())
@@ -49,7 +50,10 @@ class DevicesTest {
             file("end.txt", "${count ?: rows.size}")
         } }.toByteArray()
     }
-    private fun OtherDevices.add(file: ByteArray, own: Store) = store.import(readHistory(file.inputStream()), own::starts)
+    private fun OtherDevices.add(file: ByteArray, own: Store, same: Boolean? = null): String = store.import(readHistory(file.inputStream()), own::starts).let { added ->
+        assertEquals(added.message, same != null, added.answer != null)
+        if (same == null) added.message else added.answer!!(same)
+    }
     private fun minutes(millis: Long) = (millis + minute / 2) / minute
 
     @Test fun `time on two devices at once is found`() {
@@ -97,19 +101,45 @@ class DevicesTest {
         assertEquals(listOf("a"), devices.store.visits("ipad-from-mac", at(day, 205), at(day, 206)).map { it.app })
     }
 
-    @Test fun `a newer backup updates its device`() = runBlocking {
+    private val first = arrayOf(Triple(day, 10, 5), Triple(day, 20, 5), Triple(day, 30, 5))
+
+    @Test fun `a newer backup updates its device, whatever the clock said`() = runBlocking {
         val pc = pc()
         val devices = OtherDevices(pc, null) { zone }
-        val first = arrayOf(Triple(day, 10, 5), Triple(day, 20, 5), Triple(day, 30, 5))
-        devices.add(phoneFile(*first), pc)
-        // Renamed since, so only its visits tell which one it is. The last visit turned out to be longer.
-        assertEquals("Updated Arnav's phone.", devices.add(phoneFile(first[0], first[1], Triple(day, 30, 9), Triple(day, 60, 10), name = "Arnav's phone", savedAt = at(day, 1300)), pc))
-        assertEquals(listOf("Arnav's phone" to 29L), devices.load(day, day).devices.drop(1).map { it.name to minutes(it.millis) })
-        val old = assertThrows(DeviceException::class.java) { devices.add(phoneFile(*first), pc) }
+        // One visit is enough to know it again. Its clock was a month ahead.
+        devices.add(phoneFile(first[0], id = "p", revision = 1, savedAt = at(day, 50_000)), pc)
+        assertEquals("Updated Arnav's phone.", devices.add(phoneFile(Triple(day, 10, 5), Triple(day, 30, 9), name = "Arnav's phone", id = "p", revision = 2), pc))
+        assertEquals(listOf("Arnav's phone" to 14L), devices.load(day, day).devices.drop(1).map { it.name to minutes(it.millis) })
+        val old = assertThrows(DeviceException::class.java) { devices.add(phoneFile(*first, id = "p", revision = 1), pc) }
         assertEquals("You already have a newer history from Arnav's phone.", old.message)
-        // Serein was installed again on it, so nothing matches, but what came before stays.
-        assertEquals("Updated Arnav's phone.", devices.add(phoneFile(Triple(day.plusDays(1), 50, 7), name = "Arnav's phone", savedAt = at(day, 3000)), pc))
-        assertEquals(36L, minutes(devices.load(day, day.plusDays(1)).added))
+        // It lost that day and only has the next one, so what is here stays.
+        devices.add(phoneFile(Triple(day.plusDays(1), 50, 7), id = "p", revision = 3), pc)
+        assertEquals(21L, minutes(devices.load(day, day.plusDays(1)).added))
+    }
+
+    @Test fun `a file without an id asks before it joins a device`() = runBlocking {
+        val pc = pc()
+        val devices = OtherDevices(pc, null) { zone }
+        devices.add(phoneFile(*first), pc)
+        // The same name alone never makes it the same device.
+        assertEquals("Added Pixel 8 (2).", devices.add(phoneFile(Triple(day.plusDays(1), 50, 7), savedAt = at(day, 3000)), pc))
+        devices.store.remove(devices.store.devices().single { it.name == "Pixel 8 (2)" }.id)
+        // From then on it's known by its id.
+        assertEquals("Updated Pixel 8.", devices.add(phoneFile(*first, Triple(day, 60, 10), id = "p", revision = 4, savedAt = at(day, 1300)), pc, same = true))
+        assertEquals("Updated Pixel 8.", devices.add(phoneFile(Triple(day, 70, 1), id = "p", revision = 5), pc))
+        assertEquals(1, devices.store.devices().size)
+    }
+
+    @Test fun `an old and a new phone with the same past both stay, and the past counts once`() = runBlocking {
+        val pc = pc()
+        val devices = OtherDevices(pc, null) { zone }
+        devices.add(phoneFile(*first, Triple(day.plusDays(1), 10, 5), id = "old", revision = 9), pc)
+        assertEquals("Added Pixel 8 (2).", devices.add(phoneFile(*first, Triple(day.plusDays(1), 100, 7), id = "new", revision = 1), pc, same = false))
+        // The old one goes on, and doesn't touch the new one.
+        devices.add(phoneFile(*first, Triple(day.plusDays(1), 10, 5), Triple(day.plusDays(1), 20, 5), id = "old", revision = 10), pc)
+        assertEquals(listOf(15L, 17L), listOf(day, day.plusDays(1)).map { minutes(devices.load(it, it).added) })
+        assertEquals(15L, minutes(devices.load(day, day).shared))
+        assertEquals(0L, minutes(devices.load(day, day).overlap.extra))
     }
 
     @Test fun `two phones of the same model stay apart`() = runBlocking {
@@ -120,7 +150,7 @@ class DevicesTest {
         fun midnights(file: ByteArray) = file.inputStream().use(::readHistory).let { h ->
             com.serein.devices.DeviceHistory(h.name, h.kind, h.savedAt, h.apps, h.visits + (0L..4L).map { DeviceVisit("a.video", at(day.minusDays(it), 0) - 137, at(day.minusDays(it), 2), 2 * minute) }, h.oldDays) }
         devices.store.import(midnights(phoneFile(*nights(100)))) { _, _ -> emptyList() }
-        assertEquals("Added Pixel 8 (2).", devices.store.import(midnights(phoneFile(*nights(200)))) { _, _ -> emptyList() })
+        assertEquals("Added Pixel 8 (2).", devices.store.import(midnights(phoneFile(*nights(200)))) { _, _ -> emptyList() }.message)
         devices.store.remove(devices.store.devices().first { it.name == "Pixel 8" }.id)
         assertEquals(listOf("Pixel 8 (2)"), devices.load(day, day).devices.drop(1).map { it.name })
         assertEquals(5L, minutes(devices.load(day, day).added))
@@ -131,6 +161,9 @@ class DevicesTest {
         val file = ByteArrayOutputStream().also { Backup.write(pc, Store(null, zone = { zone }), it) }.toByteArray()
         val devices = OtherDevices(pc, null) { zone }
         assertTrue(assertThrows(DeviceException::class.java) { devices.add(file, pc) }.message!!.startsWith("That file is from this device"))
+        // With its id, it's known even when nothing in it matches.
+        val withId = ByteArrayOutputStream().also { Backup.write(pc(700 to 5), Store(null, zone = { zone }), it, devices = devices.store) }.toByteArray()
+        assertTrue(assertThrows(DeviceException::class.java) { devices.add(withId, pc) }.message!!.startsWith("That file is from this device"))
         val other = pc(500 to 5)
         assertEquals("Added ${computerName()}.", OtherDevices(other, null) { zone }.add(file, other))
     }
