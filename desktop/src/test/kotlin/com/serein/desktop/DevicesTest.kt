@@ -79,7 +79,7 @@ class DevicesTest {
         val devices = OtherDevices(pc, null) { zone }
         assertEquals("Added Pixel 8.", devices.add(phoneFile(Triple(day, 630, 60), Triple(day.minusDays(40), 100, 15), home = Triple(day, 600, 600)), pc))
         val today = devices.load(day, day)
-        assertEquals(listOf("This PC" to 90L, "Pixel 8" to 60L), today.devices.map { it.name to minutes(it.millis) })
+        assertEquals(listOf(thisComputer to 90L, "Pixel 8" to 60L), today.devices.map { it.name to minutes(it.millis) })
         assertEquals(listOf(150L, 30L, 120L), listOf(today.added, today.overlap.extra, today.once).map(::minutes))
         assertEquals(pc.day(day).millis, today.here.millis)
         // Across several months, which are read one at a time.
